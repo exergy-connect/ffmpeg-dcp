@@ -1375,17 +1375,300 @@ int slice_mp4(const char *input_path, const char *output_prefix, int target_chun
   return slice_stream_copy(input_path, output_prefix, target_chunk_frames, "mp4", "mp4");
 }
 
-/* Social segment: WebM or MP4 (VP8/VP9/H.264 + Opus/AAC) → H.264(+AAC) MPEG-TS. */
-/* Social segment: WebM/VP8/VP9(+Opus) → H.264(+AAC) MPEG-TS with framing. */
-EMSCRIPTEN_KEEPALIVE
-int transcode_social_segment(const char *input_path, const char *output_path,
+/* Page-level video knobs. Missing or empty video_opts keeps the social defaults:
+ * bilinear scale, no loop-filter skip, 0 B-frames, OpenH264 skip-frames on,
+ * complexity low, profile unset, preset veryfast / SVT preset 10, source fps,
+ * bitrate mode, CRF 23 (used only when rc=crf). */
+typedef struct SocialVideoOpts {
+  int sws_flags;
+  int skip_loop_set;
+  enum AVDiscard skip_loop;
+  int bframes;
+  int skip_frames;
+  char complexity[16];
+  int profile_set;
+  int profile_id;
+  char profile_name[16];
+  char preset[32];
+  int svt_preset;
+  int fps_limit;
+  int rc_crf;
+  int crf;
+} SocialVideoOpts;
+
+static void video_opt_get(const char *opts, const char *key, char *dst, size_t dst_len, const char *fallback) {
+  if (dst_len == 0) return;
+  dst[0] = '\0';
+  if (opts && *opts) {
+    size_t klen = strlen(key);
+    const char *p = opts;
+    while (*p) {
+      while (*p == ',' || *p == ' ') p++;
+      if (!*p) break;
+      const char *start = p;
+      const char *eq = NULL;
+      while (*p && *p != ',') {
+        if (*p == '=' && !eq) eq = p;
+        p++;
+      }
+      if (eq && (size_t)(eq - start) == klen && strncmp(start, key, klen) == 0) {
+        const char *v = eq + 1;
+        size_t n = (size_t)(p - v);
+        while (n && (v[0] == ' ')) { v++; n--; }
+        while (n && v[n - 1] == ' ') n--;
+        if (n >= dst_len) n = dst_len - 1;
+        memcpy(dst, v, n);
+        dst[n] = '\0';
+        return;
+      }
+    }
+  }
+  if (fallback) snprintf(dst, dst_len, "%s", fallback);
+}
+
+static int video_opt_int(const char *text, int fallback, int lo, int hi) {
+  if (!text || !*text) return fallback;
+  int sign = 1;
+  const char *p = text;
+  if (*p == '-') { sign = -1; p++; }
+  if (*p < '0' || *p > '9') return fallback;
+  int n = 0;
+  while (*p >= '0' && *p <= '9') {
+    n = n * 10 + (*p - '0');
+    p++;
+  }
+  n *= sign;
+  if (n < lo) n = lo;
+  if (n > hi) n = hi;
+  return n;
+}
+
+static int sws_flag_for(const char *name) {
+  if (!strcmp(name, "fast_bilinear")) return SWS_FAST_BILINEAR;
+  if (!strcmp(name, "bicubic")) return SWS_BICUBIC;
+  if (!strcmp(name, "area")) return SWS_AREA;
+  if (!strcmp(name, "point")) return SWS_POINT;
+  if (!strcmp(name, "lanczos")) return SWS_LANCZOS;
+  if (!strcmp(name, "spline")) return SWS_SPLINE;
+  if (!strcmp(name, "gauss")) return SWS_GAUSS;
+  if (!strcmp(name, "sinc")) return SWS_SINC;
+  return SWS_BILINEAR;
+}
+
+static void social_video_opts_parse(const char *opts, SocialVideoOpts *o) {
+  char buf[32];
+  memset(o, 0, sizeof(*o));
+  o->sws_flags = SWS_BILINEAR;
+  o->bframes = 0;
+  o->skip_frames = 1;
+  snprintf(o->complexity, sizeof(o->complexity), "low");
+  snprintf(o->preset, sizeof(o->preset), "veryfast");
+  o->svt_preset = 10;
+  o->crf = 23;
+  video_opt_get(opts, "scaler", buf, sizeof(buf), "bilinear");
+  o->sws_flags = sws_flag_for(buf);
+  video_opt_get(opts, "skip_loop", buf, sizeof(buf), "none");
+  if (!strcmp(buf, "nonref")) { o->skip_loop_set = 1; o->skip_loop = AVDISCARD_NONREF; }
+  else if (!strcmp(buf, "bidir")) { o->skip_loop_set = 1; o->skip_loop = AVDISCARD_BIDIR; }
+  else if (!strcmp(buf, "nonkey")) { o->skip_loop_set = 1; o->skip_loop = AVDISCARD_NONKEY; }
+  else if (!strcmp(buf, "all")) { o->skip_loop_set = 1; o->skip_loop = AVDISCARD_ALL; }
+  video_opt_get(opts, "bframes", buf, sizeof(buf), "0");
+  o->bframes = video_opt_int(buf, 0, 0, 16);
+  video_opt_get(opts, "skip_frames", buf, sizeof(buf), "1");
+  o->skip_frames = video_opt_int(buf, 1, 0, 1);
+  video_opt_get(opts, "complexity", o->complexity, sizeof(o->complexity), "low");
+  video_opt_get(opts, "profile", o->profile_name, sizeof(o->profile_name), "auto");
+  if (!strcmp(o->profile_name, "baseline")) { o->profile_set = 1; o->profile_id = AV_PROFILE_H264_BASELINE; }
+  else if (!strcmp(o->profile_name, "main")) { o->profile_set = 1; o->profile_id = AV_PROFILE_H264_MAIN; }
+  else if (!strcmp(o->profile_name, "high")) { o->profile_set = 1; o->profile_id = AV_PROFILE_H264_HIGH; }
+  else snprintf(o->profile_name, sizeof(o->profile_name), "auto");
+  video_opt_get(opts, "preset", o->preset, sizeof(o->preset), "veryfast");
+  video_opt_get(opts, "svt_preset", buf, sizeof(buf), "10");
+  o->svt_preset = video_opt_int(buf, 10, 0, 13);
+  video_opt_get(opts, "fps", buf, sizeof(buf), "source");
+  o->fps_limit = !strcmp(buf, "30") ? 30 : 0;
+  video_opt_get(opts, "rc", buf, sizeof(buf), "bitrate");
+  o->rc_crf = !strcmp(buf, "crf");
+  video_opt_get(opts, "crf", buf, sizeof(buf), "23");
+  o->crf = video_opt_int(buf, 23, 0, 63);
+}
+
+/* Drop or duplicate onto a 30 fps timeline without renumbering source PTS
+ * in place (that made low-fps sources play fast while audio kept its clock). */
+typedef struct Cfr30 {
+  int inited;
+  double last_sec;
+  double acc;
+  double step;
+} Cfr30;
+
+static int cfr30_copies(Cfr30 *c, int have_sec, double sec) {
+  if (c->step <= 0) c->step = 1.0 / 30.0;
+  if (!have_sec) return 1;
+  if (!c->inited) {
+    c->inited = 1;
+    c->last_sec = sec;
+    c->acc = c->step;
+  } else {
+    double delta = sec - c->last_sec;
+    if (!(delta > 0) || delta > 0.5) delta = c->step;
+    c->acc += delta;
+    c->last_sec = sec;
+  }
+  int n = 0;
+  while (c->acc + 1e-9 >= c->step && n < 8) {
+    n++;
+    c->acc -= c->step;
+  }
+  return n;
+}
+
+static void social_apply_encoder(AVCodecContext *enc_ctx, const char *encoder_name,
+                                 const SocialVideoOpts *o, int video_bitrate_kbps) {
+  char crf_buf[16];
+  if (strcmp(encoder_name, "libx264") == 0) {
+    if (av_opt_set(enc_ctx->priv_data, "preset", o->preset, 0) < 0)
+      fprintf(stderr, "[social] x264 preset '%s' rejected\n", o->preset);
+    if (o->profile_set)
+      av_opt_set(enc_ctx->priv_data, "profile", o->profile_name, 0);
+    if (o->rc_crf) {
+      snprintf(crf_buf, sizeof(crf_buf), "%d", o->crf);
+      av_opt_set(enc_ctx->priv_data, "crf", crf_buf, 0);
+    }
+  } else if (strcmp(encoder_name, "libsvtav1") == 0) {
+    int crf = o->crf > 0 ? o->crf : 35;
+    av_opt_set_int(enc_ctx->priv_data, "preset", o->svt_preset, 0);
+    av_opt_set(enc_ctx->priv_data, "svtav1-params", "lp=1", 0);
+    if (o->rc_crf) av_opt_set_int(enc_ctx->priv_data, "crf", crf, 0);
+  } else if (strcmp(encoder_name, "libx265") == 0) {
+    int crf = o->crf > 0 ? o->crf : 28;
+    if (av_opt_set(enc_ctx->priv_data, "preset", o->preset, 0) < 0)
+      fprintf(stderr, "[social] x265 preset '%s' rejected\n", o->preset);
+    av_opt_set(enc_ctx->priv_data, "x265-params", "pools=none:frame-threads=1", 0);
+    if (o->profile_set && !strcmp(o->profile_name, "main"))
+      av_opt_set(enc_ctx->priv_data, "profile", "main", 0);
+    if (o->rc_crf) {
+      snprintf(crf_buf, sizeof(crf_buf), "%d", crf);
+      av_opt_set(enc_ctx->priv_data, "crf", crf_buf, 0);
+    }
+  } else if (strstr(encoder_name, "openh264")) {
+    av_opt_set(enc_ctx->priv_data, "complexity", o->complexity, 0);
+    av_opt_set_int(enc_ctx->priv_data, "allow_skip_frames", o->skip_frames, 0);
+    if (!o->rc_crf && video_bitrate_kbps > 0)
+      av_opt_set(enc_ctx->priv_data, "rc_mode", "bitrate", 0);
+  }
+}
+
+/* Push interleaved L,R floats into the AAC fifo and emit whole frames. */
+static void social_push_planar_audio(
+    AVCodecContext *aud_enc, AVFrame *aframe_res,
+    AVFormatContext *out_fmt, AVStream *out_a, AVPacket *out_pkt,
+    uint8_t **audio_fifo, int *audio_fifo_samples, int *audio_fifo_cap,
+    int64_t *audio_pts,
+    const float *left, const float *right, int converted) {
+  if (converted <= 0 || !aud_enc || !aframe_res || !audio_fifo) return;
+  if (*audio_fifo_samples + converted > *audio_fifo_cap) {
+    *audio_fifo_cap = *audio_fifo_samples + converted + aud_enc->frame_size * 4;
+    *audio_fifo = (uint8_t *)av_realloc(*audio_fifo, (size_t)*audio_fifo_cap * sizeof(float) * 2);
+  }
+  for (int i = 0; i < converted; i++) {
+    ((float *)*audio_fifo)[*audio_fifo_samples * 2 + i * 2] = left[i];
+    ((float *)*audio_fifo)[*audio_fifo_samples * 2 + i * 2 + 1] = right[i];
+  }
+  *audio_fifo_samples += converted;
+  while (*audio_fifo_samples >= aud_enc->frame_size) {
+    aframe_res->format = AV_SAMPLE_FMT_FLTP;
+    aframe_res->ch_layout = aud_enc->ch_layout;
+    aframe_res->sample_rate = aud_enc->sample_rate;
+    aframe_res->nb_samples = aud_enc->frame_size;
+    av_frame_get_buffer(aframe_res, 0);
+    float *l = (float *)aframe_res->data[0];
+    float *r = (float *)aframe_res->data[1];
+    for (int i = 0; i < aud_enc->frame_size; i++) {
+      l[i] = ((float *)*audio_fifo)[i * 2];
+      r[i] = ((float *)*audio_fifo)[i * 2 + 1];
+    }
+    int remain = *audio_fifo_samples - aud_enc->frame_size;
+    if (remain > 0) {
+      memmove(*audio_fifo,
+              (float *)*audio_fifo + aud_enc->frame_size * 2,
+              (size_t)remain * 2 * sizeof(float));
+    }
+    *audio_fifo_samples = remain;
+    aframe_res->pts = *audio_pts;
+    *audio_pts += aud_enc->frame_size;
+    avcodec_send_frame(aud_enc, aframe_res);
+    av_frame_unref(aframe_res);
+    while (avcodec_receive_packet(aud_enc, out_pkt) >= 0) {
+      av_packet_rescale_ts(out_pkt, aud_enc->time_base, out_a->time_base);
+      out_pkt->stream_index = out_a->index;
+      av_interleaved_write_frame(out_fmt, out_pkt);
+    }
+  }
+}
+
+static void social_resample_audio_frame(
+    SwrContext *swr, AVCodecContext *aud_dec, AVCodecContext *aud_enc,
+    AVFrame *aframe, AVFrame *aframe_res,
+    AVFormatContext *out_fmt, AVStream *out_a, AVPacket *out_pkt,
+    uint8_t **audio_fifo, int *audio_fifo_samples, int *audio_fifo_cap,
+    int64_t *audio_pts) {
+  int dst_nb = av_rescale_rnd(swr_get_delay(swr, aud_dec->sample_rate) + aframe->nb_samples,
+                              aud_enc->sample_rate, aud_dec->sample_rate, AV_ROUND_UP);
+  if (dst_nb <= 0) return;
+  float *tmp0 = (float *)av_malloc((size_t)dst_nb * sizeof(float));
+  float *tmp1 = (float *)av_malloc((size_t)dst_nb * sizeof(float));
+  uint8_t *out_planes[2] = { (uint8_t *)tmp0, (uint8_t *)tmp1 };
+  int converted = swr_convert(swr, out_planes, dst_nb,
+                              (const uint8_t **)aframe->extended_data, aframe->nb_samples);
+  if (converted > 0) {
+    social_push_planar_audio(aud_enc, aframe_res, out_fmt, out_a, out_pkt,
+                             audio_fifo, audio_fifo_samples, audio_fifo_cap, audio_pts,
+                             tmp0, tmp1, converted);
+  }
+  av_free(tmp0);
+  av_free(tmp1);
+}
+
+/* 1 = keep. Sets *audio_done once decoded audio passes the window. */
+static int social_audio_frame_in_window(AVFrame *aframe, AVStream *in_audio,
+                                        double start_sec, double end_sec,
+                                        int *audio_done) {
+  int64_t a_ts = aframe->best_effort_timestamp;
+  if (a_ts == AV_NOPTS_VALUE) a_ts = aframe->pts;
+  if (a_ts == AV_NOPTS_VALUE || !in_audio) return 1;
+  int64_t adj = a_ts;
+  if (in_audio->start_time != AV_NOPTS_VALUE) adj -= in_audio->start_time;
+  double a_sec = adj * av_q2d(in_audio->time_base);
+  double a_dur = aframe->nb_samples * av_q2d(in_audio->time_base);
+  if (a_sec + a_dur <= start_sec) return 0;
+  if (a_sec >= end_sec) {
+    if (audio_done) *audio_done = 1;
+    return 0;
+  }
+  return 1;
+}
+
+/*
+ * Social segment: WebM/VP8/VP9(+Opus) → encoded video + AAC MPEG-TS with framing.
+ * video_opts is a comma-separated key=value list (see SocialVideoOpts). NULL
+ * or empty keeps the defaults above.
+ * end_sec > start_sec keeps only that window and crops or pads it straight to
+ * the placement size (one encode). Otherwise the whole input is encoded.
+ */
+static int transcode_social_segment_impl(const char *input_path, const char *output_path,
                              int out_width, int out_height, int video_bitrate_kbps,
                              int audio_bitrate_kbps, int gop_size, int frame_mode,
-                             const char *encoder_name) {
+                             const char *encoder_name, const char *video_opts,
+                             double start_sec, double end_sec) {
   int ret;
+  SocialVideoOpts vopts;
+  social_video_opts_parse(video_opts, &vopts);
   if (!encoder_name || !encoder_name[0]) encoder_name = "libopenh264";
   if (audio_bitrate_kbps <= 0) audio_bitrate_kbps = 160;
   if (gop_size <= 0) gop_size = 60;
+  if (start_sec < 0) start_sec = 0;
+  const int trimming = end_sec > start_sec;
 
   AVFormatContext *in_fmt = NULL;
   if ((ret = avformat_open_input(&in_fmt, input_path, NULL, NULL)) < 0)
@@ -1407,6 +1690,7 @@ int transcode_social_segment(const char *input_path, const char *output_path,
   AVCodecContext *dec_ctx = avcodec_alloc_context3(dec_codec);
   avcodec_parameters_to_context(dec_ctx, in_video->codecpar);
   dec_ctx->thread_count = 1;
+  if (vopts.skip_loop_set) dec_ctx->skip_loop_filter = vopts.skip_loop;
   if ((ret = avcodec_open2(dec_ctx, dec_codec, NULL)) < 0)
     TRANSCODE_FAIL("social: video decoder open", ret);
 
@@ -1430,7 +1714,7 @@ int transcode_social_segment(const char *input_path, const char *output_path,
   struct SwsContext *sws = sws_getContext(
       sws_src_w, sws_src_h, dec_ctx->pix_fmt,
       sws_dst_w, sws_dst_h, AV_PIX_FMT_YUV420P,
-      SWS_BILINEAR, NULL, NULL, NULL);
+      vopts.sws_flags, NULL, NULL, NULL);
   if (!sws) { fprintf(stderr, "[social] sws_getContext failed\n"); return -1001; }
 
   const AVCodec *enc_codec = avcodec_find_encoder_by_name(encoder_name);
@@ -1465,20 +1749,33 @@ int transcode_social_segment(const char *input_path, const char *output_path,
     estimated_total_frames = (int64_t)ceil(
         ((double)in_fmt->duration / AV_TIME_BASE) * progress_fps);
   }
+  int64_t range_start_ts = 0;
+  int64_t range_end_ts = 0;
+  if (trimming) {
+    range_start_ts = av_rescale_q((int64_t)(start_sec * 1000.0), (AVRational){1, 1000}, source_tb);
+    range_end_ts = av_rescale_q((int64_t)(end_sec * 1000.0), (AVRational){1, 1000}, source_tb);
+    if (progress_fps >= 1.0) {
+      estimated_total_frames = (int64_t)ceil((end_sec - start_sec) * progress_fps);
+      if (estimated_total_frames < 1) estimated_total_frames = 1;
+    }
+  }
   enc_ctx->time_base = source_tb;
   enc_ctx->framerate = source_fr;
+  if (vopts.fps_limit == 30) {
+    enc_ctx->time_base = (AVRational){1, 30};
+    enc_ctx->framerate = (AVRational){30, 1};
+  }
   enc_ctx->gop_size = gop_size;
-  enc_ctx->max_b_frames = 0;
+  enc_ctx->max_b_frames = vopts.bframes;
   enc_ctx->thread_count = 1;
   enc_ctx->color_range = AVCOL_RANGE_MPEG;
   enc_ctx->color_primaries = AVCOL_PRI_BT709;
   enc_ctx->color_trc = AVCOL_TRC_BT709;
   enc_ctx->colorspace = AVCOL_SPC_BT709;
-  if (video_bitrate_kbps > 0) enc_ctx->bit_rate = video_bitrate_kbps * 1000LL;
-  if (strstr(encoder_name, "openh264")) {
-    av_opt_set_int(enc_ctx->priv_data, "allow_skip_frames", 1, 0);
-    if (video_bitrate_kbps > 0) av_opt_set(enc_ctx->priv_data, "rc_mode", "bitrate", 0);
-  }
+  if (!vopts.rc_crf && video_bitrate_kbps > 0) enc_ctx->bit_rate = video_bitrate_kbps * 1000LL;
+  if (vopts.profile_set && strstr(encoder_name, "264"))
+    enc_ctx->profile = vopts.profile_id;
+  social_apply_encoder(enc_ctx, encoder_name, &vopts, video_bitrate_kbps);
   if ((ret = avcodec_open2(enc_ctx, enc_codec, NULL)) < 0)
     TRANSCODE_FAIL("social: video encoder open", ret);
 
@@ -1486,8 +1783,9 @@ int transcode_social_segment(const char *input_path, const char *output_path,
   AVCodecContext *aud_dec = NULL;
   AVCodecContext *aud_enc = NULL;
   SwrContext *swr = NULL;
+  AVStream *in_audio = NULL;
   if (audio_idx >= 0) {
-    AVStream *in_audio = in_fmt->streams[audio_idx];
+    in_audio = in_fmt->streams[audio_idx];
     const AVCodec *adec = avcodec_find_decoder(in_audio->codecpar->codec_id);
     if (adec) {
       aud_dec = avcodec_alloc_context3(adec);
@@ -1561,6 +1859,8 @@ int transcode_social_segment(const char *input_path, const char *output_path,
   int audio_fifo_samples = 0;
   int audio_fifo_cap = 0;
   int processed_video_frames = 0;
+  Cfr30 cfr = {0};
+  int64_t cfr_index = 0;
   double last_progress_ms = emscripten_get_now();
   report_social_progress(
       estimated_total_frames > 0 ? 0.0 : -1.0,
@@ -1683,25 +1983,49 @@ int transcode_social_segment(const char *input_path, const char *output_path,
        * timestamp (or a broken/non-increasing one).
        */
       int64_t source_pts = frame->best_effort_timestamp;
-      int64_t next_video_pts;
-      if (source_pts != AV_NOPTS_VALUE) {
-        if (first_video_pts == AV_NOPTS_VALUE) first_video_pts = source_pts;
-        next_video_pts = av_rescale_q(source_pts - first_video_pts,
-                                      source_tb, enc_ctx->time_base);
+      int copies = 1;
+      if (vopts.fps_limit == 30) {
+        double sec = 0;
+        int have_sec = 0;
+        if (source_pts != AV_NOPTS_VALUE) {
+          if (first_video_pts == AV_NOPTS_VALUE) first_video_pts = source_pts;
+          sec = (double)(source_pts - first_video_pts) * av_q2d(source_tb);
+          have_sec = 1;
+        }
+        copies = cfr30_copies(&cfr, have_sec, sec);
       } else {
-        next_video_pts = last_video_pts == AV_NOPTS_VALUE
-            ? 0 : last_video_pts + fallback_frame_step;
+        int64_t next_video_pts;
+        if (source_pts != AV_NOPTS_VALUE) {
+          if (first_video_pts == AV_NOPTS_VALUE) first_video_pts = source_pts;
+          next_video_pts = av_rescale_q(source_pts - first_video_pts,
+                                        source_tb, enc_ctx->time_base);
+        } else {
+          next_video_pts = last_video_pts == AV_NOPTS_VALUE
+              ? 0 : last_video_pts + fallback_frame_step;
+        }
+        if (last_video_pts != AV_NOPTS_VALUE && next_video_pts <= last_video_pts)
+          next_video_pts = last_video_pts + fallback_frame_step;
+        scaled->pts = next_video_pts;
+        last_video_pts = next_video_pts;
       }
-      if (last_video_pts != AV_NOPTS_VALUE && next_video_pts <= last_video_pts)
-        next_video_pts = last_video_pts + fallback_frame_step;
-      scaled->pts = next_video_pts;
-      last_video_pts = next_video_pts;
-      scaled->pict_type = AV_PICTURE_TYPE_NONE;
-      avcodec_send_frame(enc_ctx, scaled);
-      while (avcodec_receive_packet(enc_ctx, out_pkt) >= 0) {
-        av_packet_rescale_ts(out_pkt, enc_ctx->time_base, out_v->time_base);
-        out_pkt->stream_index = out_v->index;
-        av_interleaved_write_frame(out_fmt, out_pkt);
+      for (int copy = 0; copy < copies; copy++) {
+        AVFrame *out_frame = scaled;
+        AVFrame *owned = NULL;
+        if (vopts.fps_limit == 30) {
+          if (copies > 1) {
+            owned = av_frame_clone(scaled);
+            if (owned) out_frame = owned;
+          }
+          out_frame->pts = cfr_index++;
+        }
+        out_frame->pict_type = AV_PICTURE_TYPE_NONE;
+        avcodec_send_frame(enc_ctx, out_frame);
+        while (avcodec_receive_packet(enc_ctx, out_pkt) >= 0) {
+          av_packet_rescale_ts(out_pkt, enc_ctx->time_base, out_v->time_base);
+          out_pkt->stream_index = out_v->index;
+          av_interleaved_write_frame(out_fmt, out_pkt);
+        }
+        if (owned) av_frame_free(&owned);
       }
       processed_video_frames++;
       double progress_ms = emscripten_get_now();
@@ -1757,6 +2081,18 @@ int transcode_social_segment(const char *input_path, const char *output_path,
       processed_video_frames,
       estimated_total_frames > 0 ? (int)estimated_total_frames : processed_video_frames);
   return 0;
+}
+
+/* Whole-file social encode. Director’s-cut windows use the impl’s start/end. */
+EMSCRIPTEN_KEEPALIVE
+int transcode_social_segment(const char *input_path, const char *output_path,
+                             int out_width, int out_height, int video_bitrate_kbps,
+                             int audio_bitrate_kbps, int gop_size, int frame_mode,
+                             const char *encoder_name, const char *video_opts) {
+  return transcode_social_segment_impl(
+      input_path, output_path, out_width, out_height, video_bitrate_kbps,
+      audio_bitrate_kbps, gop_size, frame_mode, encoder_name, video_opts,
+      0.0, 0.0);
 }
 
 /*
