@@ -3326,14 +3326,26 @@ async function dispatchGithubRunnerJob({
   return job;
 }
 
-el('runBtn').addEventListener('click', async () => {
-  if (runInProgress) return;
+/**
+ * Slice the loaded sources, apply the director’s cut, and dispatch to DCP.
+ * Shared by the Run button and the WebMCP deploy tool.
+ * Returns a JSON result for agents. Validation failures are `{ error }` so the
+ * message reaches the model. Cancellation rethrows.
+ */
+async function transcodeOnDcp({ signal, framing, maxDistribution } = {}) {
+  if (runInProgress) return { error: 'A transcode is already running.' };
   if (!hasValidApiKey()) {
-    showRunError(new Error('Enter a valid DCP identity API key first.'));
-    return;
+    const message = 'Enter a valid DCP identity API key on the page before deploying.';
+    showRunError(new Error(message));
+    return { error: message };
   }
   const deliverables = selectedDeliverables();
-  if (!inputBytes || !deliverables.length) return;
+  if (!inputBytes || !deliverables.length) {
+    return { error: 'Load a primary video and select at least one placement before deploying.' };
+  }
+  const optionError = applyRunOptions({ framing, maxDistribution });
+  if (optionError) return optionError;
+  signal?.throwIfAborted();
 
   runInProgress = true;
   hideRunError();
@@ -3344,6 +3356,7 @@ el('runBtn').addEventListener('click', async () => {
   el('outputPreview')?.pause();
   el('outputPreviewPanel')?.classList.add('hidden');
   el('fleetBar').style.width = '0%';
+  const started = performance.now();
   try {
     const uniqueFormats = dedupeFormats(deliverables).map((format) => ({
       ...format,
@@ -3357,15 +3370,18 @@ el('runBtn').addEventListener('click', async () => {
     const usedSourceIds = new Set(uniqueFormats.map((format) => format.sourceId));
     const sourcePlans = [];
     if (usedSourceIds.has('primary')) {
+      signal?.throwIfAborted();
       const primaryDuration = inputSourceDurationSec || inputDurationSec;
       const sliced = await sliceSource('primary', inputBytes, targetFrames);
       sourcePlans.push(attachDirectorsCutProgram(sliced, primaryDuration));
     }
     if (usedSourceIds.has('vertical')) {
+      signal?.throwIfAborted();
       const verticalDuration = verticalSourceDurationSec || verticalInputDurationSec;
       const sliced = await sliceSource('vertical', verticalInputBytes, targetFrames);
       sourcePlans.push(attachDirectorsCutProgram(sliced, verticalDuration));
     }
+    signal?.throwIfAborted();
     for (const source of sourcePlans) {
       const programSecs = Array.isArray(source.programSegments)
         ? source.programSegments.reduce((sum, seg) => sum + (Number(seg.durationSec) || 0), 0)
@@ -3388,6 +3404,7 @@ el('runBtn').addEventListener('click', async () => {
     }, 0);
     updateCostEstimate(exactSliceCount);
     el('preprocessingStatus').textContent = 'Dispatching to DCP…';
+    signal?.throwIfAborted();
 
     const { outputs } = await dispatchJob(
       sourcePlans,
@@ -3399,13 +3416,35 @@ el('runBtn').addEventListener('click', async () => {
     el('saveOutputsBtn').classList.toggle('hidden', !lastOutputs.length || !window.showDirectoryPicker);
     el('preprocessingStatus').textContent = `Done — ${lastOutputs.length} deliverable(s).`;
     log(`Produced ${lastOutputs.length} MP4 deliverable(s).`);
+    return {
+      deliverableCount: lastOutputs.length,
+      sliceCount: exactSliceCount,
+      elapsedSec: Math.round((performance.now() - started) / 10) / 100,
+      outputs: lastOutputs.map((out) => ({
+        name: out.name,
+        bytes: out.bytes,
+        platform: out.alias?.platformName || null,
+        placement: out.alias?.placementLabel || null,
+        deliverableId: out.alias?.deliverableId || null,
+      })),
+    };
   } catch (err) {
+    if (signal?.aborted) throw err;
     log(`Run failed: ${err.message || err}`);
     showRunError(err);
+    return { error: err.message || String(err) };
   } finally {
     runInProgress = false;
     updateSelectionSummary();
   }
+}
+
+el('runBtn').addEventListener('click', () => {
+  transcodeOnDcp().catch((err) => {
+    if (err?.name === 'AbortError') return;
+    log(`Run failed: ${err.message || err}`);
+    showRunError(err);
+  });
 });
 
 el('runGithubBtn')?.addEventListener('click', async () => {
@@ -3485,3 +3524,641 @@ el('maxDistributionToggle').addEventListener('change', () => {
 });
 el('refreshBalanceBtn').addEventListener('click', () => fetchAccountBalance());
 updateCostEstimate();
+
+// ---- WebMCP: agent control of upload → cut → platforms → DCP deploy ----
+
+const AGENT_UPLOAD_BYTE_LIMIT = 100 * 1024 * 1024;
+
+function roundSec(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.round(n * 1000) / 1000;
+}
+
+function placementCatalog() {
+  const selected = new Set(selectedDeliverables().map((item) => item.deliverableId));
+  const items = [];
+  for (const platform of platformEntries()) {
+    for (const [placementKey, placement] of conceptEntries(platform.placements || {})) {
+      items.push({
+        platformId: platform.id,
+        platformName: platform.name || platform.id,
+        placementKey,
+        deliverableId: placement.id,
+        label: placement.label || placementKey,
+        family: placement.family || null,
+        selected: selected.has(placement.id),
+      });
+    }
+  }
+  return items;
+}
+
+function primaryCutSnapshot() {
+  const durationSec = inputSourceDurationSec || inputDurationSec;
+  const slices = directorsCutSlices.length
+    ? directorsCutSlices
+    : (durationSec > 0 ? defaultFullSlice(durationSec) : []);
+  return {
+    durationSec: roundSec(durationSec),
+    fullProgram: durationSec > 0 ? isFullProgram(slices, durationSec) : true,
+    programSeconds: roundSec(programDuration(slices)),
+    segments: slices.map((slice) => ({
+      start: roundSec(slice.start),
+      end: roundSec(slice.end),
+    })),
+  };
+}
+
+function workflowState() {
+  const selected = selectedDeliverables();
+  const unique = dedupeFormats(selected);
+  const cut = primaryCutSnapshot();
+  return {
+    video: inputBytes ? {
+      fileName: inputFileName,
+      bytes: inputBytes.length,
+      durationSec: cut.durationSec,
+    } : null,
+    verticalVideo: verticalInputBytes ? {
+      bytes: verticalInputBytes.length,
+      durationSec: roundSec(verticalSourceDurationSec || verticalInputDurationSec),
+    } : null,
+    segments: cut.segments,
+    fullProgram: cut.fullProgram,
+    programSeconds: cut.programSeconds,
+    placements: placementCatalog(),
+    selectedDeliverableIds: selected.map((item) => item.deliverableId),
+    uniqueEncodeCount: unique.length,
+    framing: el('framingSelect')?.value || 'cover',
+    maxDistribution: !!el('maxDistributionToggle')?.checked,
+    identityReady: hasValidApiKey(),
+    running: runInProgress,
+    deployReady: !!inputBytes && selected.length > 0 && hasValidApiKey() && !runInProgress,
+    lastDeliverableCount: Array.isArray(lastOutputs) ? lastOutputs.length : 0,
+  };
+}
+
+function agentError(message, extra = {}) {
+  return { error: message, ...extra };
+}
+
+function availablePlacementHints() {
+  return placementCatalog().map((item) => ({
+    platformId: item.platformId,
+    platformName: item.platformName,
+    placementKey: item.placementKey,
+    deliverableId: item.deliverableId,
+  }));
+}
+
+function resolvePlacementTargets(targets) {
+  const catalog = placementCatalog();
+  const matched = [];
+  const unknown = [];
+  for (const raw of targets) {
+    const token = String(raw ?? '').trim().toLowerCase();
+    if (!token) continue;
+    const byPlatform = catalog.filter((item) =>
+      item.platformId.toLowerCase() === token
+      || item.platformName.toLowerCase() === token);
+    if (byPlatform.length) {
+      matched.push(...byPlatform);
+      continue;
+    }
+    const byPlacement = catalog.filter((item) => {
+      const qualifiedDot = `${item.platformId}.${item.placementKey}`.toLowerCase();
+      const qualifiedSlash = `${item.platformId}/${item.placementKey}`.toLowerCase();
+      return item.deliverableId.toLowerCase() === token
+        || qualifiedDot === token
+        || qualifiedSlash === token;
+    });
+    if (byPlacement.length) matched.push(...byPlacement);
+    else unknown.push(String(raw));
+  }
+  const seen = new Set();
+  const unique = [];
+  for (const item of matched) {
+    if (seen.has(item.deliverableId)) continue;
+    seen.add(item.deliverableId);
+    unique.push(item);
+  }
+  return { matched: unique, unknown };
+}
+
+function selectionSnapshot() {
+  const selected = selectedDeliverables();
+  return {
+    selected: selected.map((item) => ({
+      platformId: item.platformId,
+      platformName: item.platformName,
+      placementKey: item.placementKey,
+      deliverableId: item.deliverableId,
+      label: item.placementLabel,
+    })),
+    uniqueEncodeCount: dedupeFormats(selected).length,
+  };
+}
+
+function applyPlacementSelection(targets, mode) {
+  const boxes = [...document.querySelectorAll('#platformList input[type=checkbox]')];
+  if (!boxes.length) return agentError('Platform list is not on the page yet.');
+  const normalizedMode = mode || 'replace';
+  if (!['replace', 'add', 'remove', 'clear'].includes(normalizedMode)) {
+    return agentError('mode must be replace, add, remove, or clear.');
+  }
+  if (normalizedMode === 'clear') {
+    for (const box of boxes) box.checked = false;
+    updateSelectionSummary();
+    log('Agent cleared every platform placement.');
+    return selectionSnapshot();
+  }
+  const list = Array.isArray(targets) ? targets : [];
+  if (!list.length) {
+    return agentError('Name at least one platform or placement.', {
+      available: availablePlacementHints(),
+    });
+  }
+  const { matched, unknown } = resolvePlacementTargets(list);
+  if (unknown.length) {
+    return agentError(`Unknown platform or placement: ${unknown.join(', ')}.`, {
+      available: availablePlacementHints(),
+    });
+  }
+  const ids = new Set(matched.map((item) => item.deliverableId));
+  for (const box of boxes) {
+    const id = box.dataset.deliverable;
+    if (normalizedMode === 'add') {
+      if (ids.has(id)) box.checked = true;
+    } else if (normalizedMode === 'remove') {
+      if (ids.has(id)) box.checked = false;
+    } else {
+      box.checked = ids.has(id);
+    }
+  }
+  updateSelectionSummary();
+  const snapshot = selectionSnapshot();
+  log(`Agent selected ${snapshot.selected.length} placement(s).`);
+  return snapshot;
+}
+
+function applyCutSegments({ full = false, segments } = {}) {
+  const basis = inputSourceDurationSec || inputDurationSec;
+  if (!inputBytes || !(basis > 0)) {
+    return agentError('Upload a primary video before selecting segments.');
+  }
+  let normalized;
+  if (full) {
+    normalized = defaultFullSlice(basis);
+  } else if (!Array.isArray(segments) || !segments.length) {
+    return agentError('Pass segments as start/end ranges in seconds, or set full to true.');
+  } else {
+    normalized = normalizeSlices(segments, basis);
+    if (!normalized.length) {
+      return agentError(
+        `No slice was valid. The source is ${basis.toFixed(2)}s; each range needs end after start by at least 0.05s.`,
+      );
+    }
+  }
+  saveDirectorsCut(inputFileName, normalized, basis);
+  previewCutIndex = 0;
+  if (el('cutDialog')?.open) {
+    cutDraftSlices = cloneSlices(directorsCutSlices);
+    renderCutDraft();
+  }
+  updateCutSummary();
+  clearExactCostBasis();
+  updateCostEstimate();
+  updateSelectionSummary();
+  const cut = primaryCutSnapshot();
+  log(
+    `Agent set director’s cut for ${inputFileName}: ${cut.segments.length} slice(s), ` +
+    `${(cut.programSeconds || 0).toFixed(2)}s programmed.`,
+  );
+  return cut;
+}
+
+function applyRunOptions({ framing, maxDistribution } = {}) {
+  if (framing != null) {
+    if (framing !== 'cover' && framing !== 'contain') {
+      return agentError('framing must be cover or contain.');
+    }
+    const select = el('framingSelect');
+    if (select) select.value = framing;
+  }
+  if (typeof maxDistribution === 'boolean') {
+    const toggle = el('maxDistributionToggle');
+    if (toggle) toggle.checked = maxDistribution;
+    clearExactCostBasis();
+    updateCostEstimate();
+  }
+  return null;
+}
+
+async function uploadVideoFromUrl({ url, slot = 'primary', signal } = {}) {
+  if (slot !== 'primary' && slot !== 'vertical') {
+    return agentError('slot must be primary or vertical.');
+  }
+  if (typeof url !== 'string' || !url.trim()) {
+    return agentError('Pass a fetchable http(s) video url. A local file has to be dropped on the page by a person.');
+  }
+  let parsed;
+  try {
+    parsed = new URL(url.trim(), window.location.href);
+  } catch {
+    return agentError('The url is not valid.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return agentError('Only http and https urls can be loaded.');
+  }
+  let response;
+  try {
+    response = await fetch(parsed.href, { signal });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return agentError(`Could not fetch the video: ${err.message || err}`);
+  }
+  if (!response.ok) {
+    return agentError(`Video request failed with status ${response.status}.`);
+  }
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > AGENT_UPLOAD_BYTE_LIMIT) {
+    return agentError(`Video is ${declared} bytes, over the ${AGENT_UPLOAD_BYTE_LIMIT} byte page limit.`);
+  }
+  const buffer = await response.arrayBuffer();
+  signal?.throwIfAborted();
+  if (buffer.byteLength > AGENT_UPLOAD_BYTE_LIMIT) {
+    return agentError(`Video is ${buffer.byteLength} bytes, over the ${AGENT_UPLOAD_BYTE_LIMIT} byte page limit.`);
+  }
+  if (!buffer.byteLength) return agentError('The url returned an empty file.');
+  const fileName = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || 'upload.mp4');
+  const type = (response.headers.get('content-type') || 'video/mp4').split(';')[0].trim() || 'video/mp4';
+  await handleFile(new File([buffer], fileName, { type }), slot);
+  if (slot === 'vertical') {
+    return {
+      slot,
+      fileName,
+      bytes: verticalInputBytes?.length || buffer.byteLength,
+      durationSec: roundSec(verticalSourceDurationSec || verticalInputDurationSec),
+    };
+  }
+  return {
+    slot: 'primary',
+    fileName: inputFileName,
+    bytes: inputBytes?.length || buffer.byteLength,
+    ...primaryCutSnapshot(),
+  };
+}
+
+const agentErrorSchema = {
+  type: 'object',
+  properties: { error: { type: 'string' } },
+  required: ['error'],
+};
+
+function agentTools() {
+  return [
+    {
+      name: 'get_transcode_workflow',
+      description: 'Read the social transcode workflow: loaded video, director’s-cut segments, platform placements, and whether a DCP deploy can start. Call before changing the page and after each step.',
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          video: { type: ['object', 'null'] },
+          verticalVideo: { type: ['object', 'null'] },
+          segments: { type: 'array' },
+          placements: { type: 'array' },
+          selectedDeliverableIds: { type: 'array' },
+          identityReady: { type: 'boolean' },
+          deployReady: { type: 'boolean' },
+          running: { type: 'boolean' },
+        },
+        required: ['segments', 'placements', 'selectedDeliverableIds', 'deployReady'],
+      },
+      annotations: { readOnlyHint: true },
+      execute() {
+        return workflowState();
+      },
+    },
+    {
+      name: 'upload_video',
+      description: 'Load a video into the transcoder by fetching a URL. Use when the agent should supply the source. A person can also drop a local file on the page; read the workflow afterward to see it.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: {
+            type: 'string',
+            description: 'Address of the video the page should fetch. Relative addresses resolve against this page.',
+          },
+          slot: {
+            type: 'string',
+            enum: ['primary', 'vertical'],
+            default: 'primary',
+            description: 'Which input the video fills. The vertical input is optional and used for portrait placements.',
+          },
+        },
+        required: ['url'],
+      },
+      outputSchema: {
+        anyOf: [
+          {
+            type: 'object',
+            properties: {
+              slot: { type: 'string' },
+              fileName: { type: 'string' },
+              bytes: { type: 'number' },
+              durationSec: { type: ['number', 'null'] },
+            },
+            required: ['slot', 'fileName', 'bytes'],
+          },
+          agentErrorSchema,
+        ],
+      },
+      async execute(input = {}, { signal } = {}) {
+        const slot = input.slot == null ? 'primary' : input.slot;
+        return uploadVideoFromUrl({ url: input.url, slot, signal });
+      },
+    },
+    {
+      name: 'set_cut_segments',
+      description: 'Replace the director’s cut with the ranges of the primary video that should be transcoded and sent to DCP. Use after a primary video is loaded.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          full: {
+            type: 'boolean',
+            default: false,
+            description: 'When true, the whole primary video is kept and segments are ignored.',
+          },
+          segments: {
+            type: 'array',
+            description: 'Ordered keep-ranges on the primary timeline.',
+            items: {
+              type: 'object',
+              properties: {
+                start: { type: 'number', minimum: 0, description: 'Range start on the source timeline, in seconds.' },
+                end: { type: 'number', minimum: 0, description: 'Range end on the source timeline, in seconds.' },
+              },
+              required: ['start', 'end'],
+            },
+          },
+        },
+      },
+      outputSchema: {
+        anyOf: [
+          {
+            type: 'object',
+            properties: {
+              durationSec: { type: ['number', 'null'] },
+              fullProgram: { type: 'boolean' },
+              programSeconds: { type: ['number', 'null'] },
+              segments: { type: 'array' },
+            },
+            required: ['segments'],
+          },
+          agentErrorSchema,
+        ],
+      },
+      execute(input = {}) {
+        return applyCutSegments({
+          full: input.full === true,
+          segments: input.segments,
+        });
+      },
+    },
+    {
+      name: 'select_platforms',
+      description: 'Choose the social platforms and placements that receive a transcoded master. Use after the video and cut are chosen and before deploy. A platform name selects every placement on that platform.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          targets: {
+            type: 'array',
+            description: 'Platforms or placements to change.',
+            items: { type: 'string' },
+          },
+          mode: {
+            type: 'string',
+            enum: ['replace', 'add', 'remove', 'clear'],
+            default: 'replace',
+            description: 'How the named targets combine with the current selection.',
+          },
+        },
+      },
+      outputSchema: {
+        anyOf: [
+          {
+            type: 'object',
+            properties: {
+              selected: { type: 'array' },
+              uniqueEncodeCount: { type: 'number' },
+            },
+            required: ['selected', 'uniqueEncodeCount'],
+          },
+          agentErrorSchema,
+        ],
+      },
+      execute(input = {}) {
+        return applyPlacementSelection(input.targets, input.mode || 'replace');
+      },
+    },
+    {
+      name: 'deploy_to_dcp',
+      description: 'Slice the director’s cut and deploy the transcode workload to the Distributed Compute Protocol. Use only after a video is loaded, segments are set, and platforms are selected. Spends credits from the identity already entered on the page.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          framing: {
+            type: 'string',
+            enum: ['cover', 'contain'],
+            description: 'How the picture is fit into each placement.',
+          },
+          maxDistribution: {
+            type: 'boolean',
+            description: 'When true, each kept piece and format is its own DCP slice.',
+          },
+        },
+      },
+      outputSchema: {
+        anyOf: [
+          {
+            type: 'object',
+            properties: {
+              deliverableCount: { type: 'number' },
+              sliceCount: { type: 'number' },
+              elapsedSec: { type: 'number' },
+              outputs: { type: 'array' },
+            },
+            required: ['deliverableCount', 'outputs'],
+          },
+          agentErrorSchema,
+        ],
+      },
+      annotations: {
+        readOnlyHint: false,
+        consequentialHint: true,
+      },
+      async execute(input = {}, { signal } = {}) {
+        return transcodeOnDcp({
+          signal,
+          framing: input.framing,
+          maxDistribution: input.maxDistribution,
+        });
+      },
+    },
+  ];
+}
+
+/** Chrome's WebMCP host. 152+ uses document.modelContext; 150–151 used navigator. */
+function chromeModelContext() {
+  if (typeof document !== 'undefined' && 'modelContext' in document && document.modelContext?.registerTool) {
+    return document.modelContext;
+  }
+  if (typeof navigator !== 'undefined' && navigator.modelContext?.registerTool) {
+    return navigator.modelContext;
+  }
+  return null;
+}
+
+/**
+ * Test stand-in used only when Chrome has no modelContext (no flag, no origin trial).
+ * Never replaces a native document.modelContext.
+ */
+function installModelContextPolyfill() {
+  if (typeof document !== 'undefined' && 'modelContext' in document && document.modelContext) {
+    return document.modelContext.registerTool ? document.modelContext : null;
+  }
+  const tools = new Map();
+  const api = {
+    async registerTool(tool, options = {}) {
+      const name = tool?.name;
+      if (typeof name !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(name)) {
+        throw new DOMException('Tool name is invalid.', 'InvalidStateError');
+      }
+      if (!tool.description) {
+        throw new DOMException('Tool description is required.', 'InvalidStateError');
+      }
+      if (typeof tool.execute !== 'function') {
+        throw new DOMException('Tool execute is required.', 'InvalidStateError');
+      }
+      if (tools.has(name)) {
+        throw new DOMException(`Duplicate tool name: ${name}`, 'InvalidStateError');
+      }
+      const entry = { tool };
+      tools.set(name, entry);
+      const onAbort = () => {
+        if (tools.get(name) === entry) tools.delete(name);
+      };
+      if (options.signal?.aborted) onAbort();
+      else options.signal?.addEventListener('abort', onAbort, { once: true });
+    },
+    async getTools() {
+      return [...tools.values()].map(({ tool }) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        outputSchema: tool.outputSchema,
+        annotations: tool.annotations || {},
+        async execute(input, execOptions) {
+          return tool.execute(input, execOptions);
+        },
+      }));
+    },
+    async executeTool(tool, input = {}, execOptions = {}) {
+      const name = typeof tool === 'string' ? tool : tool?.name;
+      const entry = tools.get(name);
+      if (!entry) throw new DOMException(`Tool not found: ${name}`, 'NotFoundError');
+      if (execOptions.signal?.aborted) {
+        throw new DOMException('The tool execution was cancelled.', 'AbortError');
+      }
+      const result = await entry.tool.execute(input && typeof input === 'object' ? input : {}, {
+        signal: execOptions.signal,
+      });
+      return JSON.stringify(result ?? null);
+    },
+    waitForToolsUntil(promise) {
+      return promise;
+    },
+  };
+  try {
+    Object.defineProperty(document, 'modelContext', {
+      configurable: true,
+      enumerable: true,
+      writable: false,
+      value: api,
+    });
+  } catch {
+    document.modelContext = api;
+  }
+  return document.modelContext?.registerTool ? document.modelContext : null;
+}
+
+function duplicateTool(err) {
+  return /duplicate/i.test(String(err?.message || ''));
+}
+
+/**
+ * Register one tool on Chrome. outputSchema arrived in Chrome 159, so 158
+ * rejects it; annotations (including consequentialHint) stay on that retry.
+ */
+async function registerChromeTool(api, tool) {
+  try {
+    await api.registerTool(tool);
+    return;
+  } catch (err) {
+    if (duplicateTool(err)) throw err;
+  }
+  const withoutOutput = { ...tool };
+  delete withoutOutput.outputSchema;
+  try {
+    await api.registerTool(withoutOutput);
+    return;
+  } catch (err) {
+    if (duplicateTool(err)) return;
+  }
+  try {
+    await api.registerTool({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      execute: tool.execute,
+    });
+  } catch (err) {
+    if (duplicateTool(err)) return;
+    throw err;
+  }
+}
+
+function registerAgentTools() {
+  const status = el('webmcpStatus');
+  const native = chromeModelContext();
+  const api = native || installModelContextPolyfill();
+  const polyfill = !native && !!api;
+  if (!api) {
+    if (status) status.textContent = 'Agent tools unavailable in this browser';
+    log('WebMCP is not available. In Chrome, enable chrome://flags/#enable-webmcp-testing or the origin trial.');
+    return Promise.resolve();
+  }
+  const pending = (async () => {
+    const tools = agentTools();
+    for (const tool of tools) await registerChromeTool(api, tool);
+    if (status) {
+      status.textContent = polyfill
+        ? 'Agent tools ready (test polyfill)'
+        : 'Agent tools ready';
+    }
+    log(
+      polyfill
+        ? 'WebMCP test polyfill registered tools for upload, cut, platforms, and DCP deploy.'
+        : 'WebMCP tools registered on Chrome for upload, cut, platforms, and DCP deploy.',
+    );
+  })().catch((err) => {
+    if (status) status.textContent = 'Agent tools failed to register';
+    log(`WebMCP registration failed: ${err?.message || err}`);
+  });
+  try { api.waitForToolsUntil?.(pending); } catch { /* Chrome 160+ only */ }
+  return pending;
+}
+
+registerAgentTools();
