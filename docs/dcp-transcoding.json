@@ -1256,10 +1256,7 @@
         "scheme": "file",
         "host": "",
         "path": [
-          "home",
-          "jbemmel",
-          "Projects",
-          "3rd-party",
+          "workspaces",
           "ffmpeg-dcp",
           "xframe",
           "dcp-transcoding.xp"
@@ -1267,7 +1264,7 @@
         "query": "",
         "fragment": "",
         "href": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp",
-        "_dirname": "/home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/",
+        "_dirname": "/workspaces/ffmpeg-dcp/xframe/",
         "_basename": "dcp-transcoding.xp",
         "_media_type": ""
       },
@@ -1279,7 +1276,7 @@
       "_id": "dcp-transcoding",
       "_includes": [
         {
-          "_path": "/home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/demo/demoMessages.xp",
+          "_path": "/workspaces/ffmpeg-dcp/xframe/demo/demoMessages.xp",
           "_line": 5,
           "_as": "demo"
         }
