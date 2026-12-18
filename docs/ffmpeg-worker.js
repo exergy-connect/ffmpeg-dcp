@@ -373,7 +373,7 @@ async function transcodeSocialSegment(chunkBytes, params = {}, onProgress) {
   lastFfmpegErr = [];
   const {
     width = 1280, height = 720, bitrateKbps = 6000, audioBitrateKbps = 160,
-    gop = 60, frameMode = 1,
+    gop = 60, frameMode = 1, encoder = 'libopenh264', videoOpts = '',
   } = params;
   const inExt = sniffChunkExt(chunkBytes);
   const inPath = `/seg-in-${Math.random().toString(36).slice(2)}.${inExt}`;
@@ -383,8 +383,8 @@ async function transcodeSocialSegment(chunkBytes, params = {}, onProgress) {
   try {
     const code = Module.ccall(
       'transcode_social_segment', 'number',
-      ['string', 'string', 'number', 'number', 'number', 'number', 'number', 'number', 'string'],
-      [inPath, outPath, width, height, bitrateKbps, audioBitrateKbps, gop, frameMode, 'libopenh264'],
+      ['string', 'string', 'number', 'number', 'number', 'number', 'number', 'number', 'string', 'string'],
+      [inPath, outPath, width, height, bitrateKbps, audioBitrateKbps, gop, frameMode, encoder, videoOpts || ''],
     );
     requireSuccess(code, 'transcode_social_segment');
     return Module.FS.readFile(outPath);

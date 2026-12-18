@@ -1,16 +1,16 @@
 {
   "_meta": {
-    "createdAt": "2026-08-31T14:18:51.737Z",
-    "modifiedAt": "2026-08-31T14:18:51.737Z",
+    "createdAt": "2026-12-18T04:49:37.506Z",
+    "modifiedAt": "2026-12-18T04:49:37.506Z",
     "version": "0.1.0",
     "base": "file:///workspaces/ffmpeg-dcp/xframe/"
   },
   "_sources": [
     {
       "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp",
-      "hash": "sha256:e11d35faa07fc059fbe27546c5374d6ec0af6b36c4e21344ed1f625d5e5b011c",
+      "hash": "sha256:733e808f8878b138b81c9d928521ecf792d575127a1105c51fb216f166142096",
       "createdAt": "2026-08-28T18:18:52.379Z",
-      "modifiedAt": "2026-08-28T20:02:47.365Z"
+      "modifiedAt": "2026-12-18T04:47:32.183Z"
     }
   ],
   "_concepts": {
@@ -358,11 +358,30 @@
         "notes": "_string"
       }
     },
+    "video_encode_settings": {
+      "_attributes": {
+        "encoder": "_string",
+        "preset": "_string",
+        "svt_preset": "_integer",
+        "rate_control": "_string",
+        "crf": "_integer",
+        "complexity": "_string",
+        "profile": "_string",
+        "allow_skip_frames": "_boolean",
+        "gop_seconds": "_integer",
+        "max_b_frames": "_integer",
+        "scaler": "_string",
+        "skip_loop_filter": "_string",
+        "frame_rate": "_string",
+        "bitrate_kbps": "_integer"
+      }
+    },
     "dcp_transcoding_app": {
       "_attributes": {
         "title": "_string",
         "tagline": "_string",
         "default_framing": "_string",
+        "encode": "video_encode_settings",
         "runtime_script": "_string",
         "bank_script": "_string",
         "worker_script": "_string",
@@ -404,6 +423,23 @@
       "title": "DCP Social Media Transcoder",
       "tagline": "Record in the browser. Select platforms. Transcode on DCP. Influence the world.",
       "default_framing": "cover",
+      "encode": {
+        "_concept": "video_encode_settings",
+        "encoder": "libopenh264",
+        "preset": "veryfast",
+        "svt_preset": 10,
+        "rate_control": "bitrate",
+        "crf": 23,
+        "complexity": "low",
+        "profile": "auto",
+        "allow_skip_frames": true,
+        "gop_seconds": 2,
+        "max_b_frames": 0,
+        "scaler": "bilinear",
+        "skip_loop_filter": "none",
+        "frame_rate": "source",
+        "bitrate_kbps": 0
+      },
       "runtime_script": "dcp-transcoding.js",
       "bank_script": "dcp-bank-account.js",
       "worker_script": "ffmpeg-worker.js",
@@ -492,7 +528,7 @@
             ],
             "_provenance": {
               "source": 0,
-              "line": 228,
+              "line": 263,
               "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
             }
           }
@@ -851,7 +887,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 558,
+                    "line": 593,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -886,7 +922,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 565,
+                    "line": 600,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -929,7 +965,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 578,
+                    "line": 613,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -964,7 +1000,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 585,
+                    "line": 620,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -1007,7 +1043,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 598,
+                    "line": 633,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -1042,7 +1078,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 605,
+                    "line": 640,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -1085,7 +1121,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 618,
+                    "line": 653,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -1120,7 +1156,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 625,
+                    "line": 660,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -1168,7 +1204,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 642,
+                    "line": 677,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -1203,7 +1239,7 @@
                   },
                   "_provenance": {
                     "source": 0,
-                    "line": 649,
+                    "line": 684,
                     "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
                   }
                 }
@@ -1220,7 +1256,10 @@
         "scheme": "file",
         "host": "",
         "path": [
-          "workspaces",
+          "home",
+          "jbemmel",
+          "Projects",
+          "3rd-party",
           "ffmpeg-dcp",
           "xframe",
           "dcp-transcoding.xp"
@@ -1228,7 +1267,7 @@
         "query": "",
         "fragment": "",
         "href": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp",
-        "_dirname": "/workspaces/ffmpeg-dcp/xframe/",
+        "_dirname": "/home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/",
         "_basename": "dcp-transcoding.xp",
         "_media_type": ""
       },
@@ -1240,7 +1279,7 @@
       "_id": "dcp-transcoding",
       "_includes": [
         {
-          "_path": "/workspaces/ffmpeg-dcp/xframe/demo/demoMessages.xp",
+          "_path": "/home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/demo/demoMessages.xp",
           "_line": 5,
           "_as": "demo"
         }
@@ -1257,7 +1296,7 @@
             "_resolved": {
               "_provenance": {
                 "source": 0,
-                "line": 656,
+                "line": 691,
                 "path": "file:///workspaces/ffmpeg-dcp/xframe/dcp-transcoding.xp"
               }
             }

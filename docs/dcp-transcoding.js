@@ -493,7 +493,322 @@ function renderPlatforms() {
   updateSelectionSummary();
 }
 
+const ENCODE_CHOICES = {
+  encoder: ['libopenh264', 'libx264', 'libx265', 'libsvtav1'],
+  preset: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'],
+  rateControl: ['bitrate', 'crf'],
+  complexity: ['low', 'medium', 'high'],
+  profile: ['auto', 'baseline', 'main', 'high'],
+  scaler: ['fast_bilinear', 'bilinear', 'bicubic', 'area', 'point', 'lanczos', 'spline', 'gauss', 'sinc'],
+  skipLoop: ['none', 'nonref', 'bidir', 'nonkey', 'all'],
+  frameRate: ['source', '30'],
+};
+
+const CRF_DEFAULT = { libx264: 23, libx265: 28, libsvtav1: 35, libopenh264: 23 };
+
+function encodeFallback(key, literal) {
+  const configured = CONFIG.encode?.[key];
+  return configured == null || configured === '' ? literal : configured;
+}
+
+function clampEncodeInt(value, lo, hi, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(hi, Math.max(lo, Math.round(n)));
+}
+
+function choiceValue(id, allowed, fallback) {
+  const node = el(id);
+  const value = node ? String(node.value) : String(fallback);
+  return allowed.includes(value) ? value : fallback;
+}
+
+function crfDefaultFor(encoder) {
+  return CRF_DEFAULT[encoder] ?? 23;
+}
+
+function readVideoEncode() {
+  const encoder = choiceValue('encEncoder', ENCODE_CHOICES.encoder, encodeFallback('encoder', 'libopenh264'));
+  const preset = choiceValue('encPreset', ENCODE_CHOICES.preset, encodeFallback('preset', 'veryfast'));
+  const svtPreset = clampEncodeInt(el('encSvtPreset')?.value, 0, 13, encodeFallback('svt_preset', 10));
+  const rateControl = choiceValue('encRateControl', ENCODE_CHOICES.rateControl, encodeFallback('rate_control', 'bitrate'));
+  const crf = clampEncodeInt(el('encCrf')?.value, 0, 63, encodeFallback('crf', crfDefaultFor(encoder)));
+  const complexity = choiceValue('encComplexity', ENCODE_CHOICES.complexity, encodeFallback('complexity', 'low'));
+  const profile = choiceValue('encProfile', ENCODE_CHOICES.profile, encodeFallback('profile', 'auto'));
+  const skipFrames = el('encSkipFrames')
+    ? !!el('encSkipFrames').checked
+    : encodeFallback('allow_skip_frames', true) !== false;
+  const gopSeconds = clampEncodeInt(el('encGopSeconds')?.value, 1, 30, encodeFallback('gop_seconds', 2));
+  const maxBFrames = clampEncodeInt(el('encBFrames')?.value, 0, 16, encodeFallback('max_b_frames', 0));
+  const scaler = choiceValue('encScaler', ENCODE_CHOICES.scaler, encodeFallback('scaler', 'bilinear'));
+  const skipLoop = choiceValue('encSkipLoop', ENCODE_CHOICES.skipLoop, encodeFallback('skip_loop_filter', 'none'));
+  const frameRate = choiceValue('encFrameRate', ENCODE_CHOICES.frameRate, encodeFallback('frame_rate', 'source'));
+  const bitrateRaw = el('encBitrate')?.value?.trim() ?? '';
+  const bitrateKbps = bitrateRaw === ''
+    ? 0
+    : clampEncodeInt(bitrateRaw, 0, 50000, 0);
+  const videoOpts = [
+    `scaler=${scaler}`,
+    `skip_loop=${skipLoop}`,
+    `bframes=${maxBFrames}`,
+    `skip_frames=${skipFrames ? 1 : 0}`,
+    `complexity=${complexity}`,
+    `profile=${profile}`,
+    `preset=${preset}`,
+    `svt_preset=${svtPreset}`,
+    `fps=${frameRate}`,
+    `rc=${rateControl}`,
+    `crf=${crf}`,
+  ].join(',');
+  const rateLabel = rateControl === 'crf'
+    ? `CRF ${crf}`
+    : (bitrateKbps > 0 ? `${bitrateKbps} kbps` : 'placement bitrate');
+  return {
+    encoder,
+    preset,
+    svtPreset,
+    rateControl,
+    crf,
+    complexity,
+    profile,
+    skipFrames,
+    gopSeconds,
+    maxBFrames,
+    scaler,
+    skipLoop,
+    frameRate,
+    bitrateKbps,
+    videoOpts,
+    summary: [
+      encoder,
+      preset,
+      `svt ${svtPreset}`,
+      rateLabel,
+      `GOP ${gopSeconds}s`,
+      scaler,
+      frameRate === '30' ? '30 fps' : 'source fps',
+      `B-frames ${maxBFrames}`,
+      `complexity ${complexity}`,
+      `profile ${profile}`,
+      skipFrames ? 'skip frames on' : 'skip frames off',
+      `loop filter ${skipLoop}`,
+    ].join(' · '),
+  };
+}
+
+function syncEncodeControls() {
+  const encoder = el('encEncoder')?.value || 'libopenh264';
+  const rateControl = el('encRateControl')?.value || 'bitrate';
+  const openh264 = encoder === 'libopenh264';
+  const namedPreset = encoder === 'libx264' || encoder === 'libx265';
+  const svt = encoder === 'libsvtav1';
+  if (el('encPreset')) el('encPreset').disabled = !namedPreset;
+  if (el('encSvtPreset')) el('encSvtPreset').disabled = !svt;
+  if (el('encComplexity')) el('encComplexity').disabled = !openh264;
+  if (el('encSkipFrames')) el('encSkipFrames').disabled = !openh264;
+  if (el('encCrf')) el('encCrf').disabled = rateControl !== 'crf';
+  const profile = el('encProfile');
+  const h264 = openh264 || encoder === 'libx264';
+  if (profile) {
+    for (const opt of profile.options) {
+      opt.disabled = !h264 && opt.value !== 'auto' && opt.value !== 'main';
+    }
+    if (!h264 && (profile.value === 'baseline' || profile.value === 'high')) profile.value = 'main';
+  }
+}
+
+let lastEncodeEncoder = 'libopenh264';
+
+function bindEncodeControls() {
+  lastEncodeEncoder = el('encEncoder')?.value || 'libopenh264';
+  const onEncoder = () => {
+    const next = el('encEncoder')?.value || 'libopenh264';
+    const crf = el('encCrf');
+    if (crf && String(crf.value) === String(crfDefaultFor(lastEncodeEncoder))) {
+      crf.value = String(crfDefaultFor(next));
+    }
+    lastEncodeEncoder = next;
+    syncEncodeControls();
+  };
+  el('encEncoder')?.addEventListener('change', onEncoder);
+  el('encRateControl')?.addEventListener('change', syncEncodeControls);
+  syncEncodeControls();
+}
+
+function applyEncodeOptions(encode) {
+  if (encode == null) return null;
+  if (typeof encode !== 'object') return agentError('encode must be an object of video controls.');
+  const assignChoice = (id, key, allowed) => {
+    if (encode[key] == null) return null;
+    const value = String(encode[key]);
+    if (!allowed.includes(value)) {
+      return agentError(`${key} must be one of: ${allowed.join(', ')}.`);
+    }
+    const node = el(id);
+    if (node) node.value = value;
+    return null;
+  };
+  const checks = [
+    assignChoice('encEncoder', 'encoder', ENCODE_CHOICES.encoder),
+    assignChoice('encPreset', 'preset', ENCODE_CHOICES.preset),
+    assignChoice('encRateControl', 'rateControl', ENCODE_CHOICES.rateControl),
+    assignChoice('encComplexity', 'complexity', ENCODE_CHOICES.complexity),
+    assignChoice('encProfile', 'profile', ENCODE_CHOICES.profile),
+    assignChoice('encScaler', 'scaler', ENCODE_CHOICES.scaler),
+    assignChoice('encSkipLoop', 'skipLoop', ENCODE_CHOICES.skipLoop),
+    assignChoice('encFrameRate', 'frameRate', ENCODE_CHOICES.frameRate),
+  ];
+  for (const err of checks) if (err) return err;
+  const assignInt = (id, key, lo, hi) => {
+    if (encode[key] == null) return null;
+    const n = clampEncodeInt(encode[key], lo, hi, NaN);
+    if (!Number.isFinite(n)) return agentError(`${key} must be an integer from ${lo} to ${hi}.`);
+    const node = el(id);
+    if (node) node.value = String(n);
+    return null;
+  };
+  const intErr = assignInt('encSvtPreset', 'svtPreset', 0, 13)
+    || assignInt('encCrf', 'crf', 0, 63)
+    || assignInt('encGopSeconds', 'gopSeconds', 1, 30)
+    || assignInt('encBFrames', 'maxBFrames', 0, 16);
+  if (intErr) return intErr;
+  if (encode.bitrateKbps != null) {
+    const raw = encode.bitrateKbps;
+    const node = el('encBitrate');
+    if (raw === '' || raw === 0) {
+      if (node) node.value = '';
+    } else {
+      const n = clampEncodeInt(raw, 1, 50000, NaN);
+      if (!Number.isFinite(n)) return agentError('bitrateKbps must be empty, 0, or an integer from 1 to 50000.');
+      if (node) node.value = String(n);
+    }
+  }
+  if (typeof encode.skipFrames === 'boolean' && el('encSkipFrames')) {
+    el('encSkipFrames').checked = encode.skipFrames;
+  }
+  lastEncodeEncoder = el('encEncoder')?.value || lastEncodeEncoder;
+  syncEncodeControls();
+  updateSelectionSummary();
+  return null;
+}
+
+/** Agent-facing encode controls. Omits the packed video_opts string. */
+function encodeState() {
+  const encode = readVideoEncode();
+  return {
+    encoder: encode.encoder,
+    preset: encode.preset,
+    svtPreset: encode.svtPreset,
+    rateControl: encode.rateControl,
+    crf: encode.crf,
+    complexity: encode.complexity,
+    profile: encode.profile,
+    skipFrames: encode.skipFrames,
+    gopSeconds: encode.gopSeconds,
+    maxBFrames: encode.maxBFrames,
+    scaler: encode.scaler,
+    skipLoop: encode.skipLoop,
+    frameRate: encode.frameRate,
+    bitrateKbps: encode.bitrateKbps,
+    summary: encode.summary,
+  };
+}
+
+function videoEncodeSchema(kind = 'input') {
+  const reading = kind === 'state';
+  const schema = {
+    type: 'object',
+    description: reading
+      ? 'Current video encode controls. Defaults: OpenH264, x264/x265 preset veryfast, SVT-AV1 preset 10, bitrate mode, CRF 23, complexity low, profile auto, skip frames on, GOP 2 seconds, 0 B-frames, bilinear scale, no loop-filter skip, source frame rate. bitrateKbps 0 uses each placement’s own bitrate.'
+      : 'Video encode controls. Omitted fields stay as they are on the page. Defaults: OpenH264, x264/x265 preset veryfast, SVT-AV1 preset 10, bitrate mode, CRF 23, complexity low, profile auto, skip frames on, GOP 2 seconds, 0 B-frames, bilinear scale, no loop-filter skip, source frame rate. bitrateKbps 0 uses each placement’s own bitrate.',
+    properties: {
+      encoder: {
+        type: 'string',
+        enum: ENCODE_CHOICES.encoder,
+        description: 'Video encoder. Default libopenh264. preset applies to libx264 and libx265. svtPreset applies to libsvtav1. complexity and skipFrames apply to libopenh264.',
+      },
+      preset: {
+        type: 'string',
+        enum: ENCODE_CHOICES.preset,
+        description: 'x264 or x265 preset. Default veryfast.',
+      },
+      svtPreset: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 13,
+        description: 'SVT-AV1 preset. 0 is slowest, 13 is fastest. Default 10.',
+      },
+      rateControl: {
+        type: 'string',
+        enum: ENCODE_CHOICES.rateControl,
+        description: 'bitrate uses the placement bitrate, or bitrateKbps when that override is set. crf uses the CRF value. Default bitrate.',
+      },
+      crf: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 63,
+        description: 'Quality target when rate control is crf. Default 23.',
+      },
+      complexity: {
+        type: 'string',
+        enum: ENCODE_CHOICES.complexity,
+        description: 'OpenH264 encoder effort. Default low.',
+      },
+      profile: {
+        type: 'string',
+        enum: ENCODE_CHOICES.profile,
+        description: 'H.264 profile. Default auto. baseline, main, and high apply to OpenH264 and x264.',
+      },
+      skipFrames: {
+        type: 'boolean',
+        description: 'Allow OpenH264 to drop frames when the bitrate target is missed. Default true.',
+      },
+      gopSeconds: {
+        type: 'integer',
+        minimum: 1,
+        maximum: 30,
+        description: 'Keyframe interval in seconds. Default 2.',
+      },
+      maxBFrames: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 16,
+        description: 'Maximum B-frames. Default 0.',
+      },
+      scaler: {
+        type: 'string',
+        enum: ENCODE_CHOICES.scaler,
+        description: 'Scaler used when the frame is cropped, padded, or resized. Default bilinear.',
+      },
+      skipLoop: {
+        type: 'string',
+        enum: ENCODE_CHOICES.skipLoop,
+        description: 'VP8/VP9 decode loop-filter skip. Default none.',
+      },
+      frameRate: {
+        type: 'string',
+        enum: ENCODE_CHOICES.frameRate,
+        description: 'source keeps the input frame rate. 30 drops or duplicates onto a 30 fps timeline. Default source.',
+      },
+      bitrateKbps: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 50000,
+        description: 'Override every placement’s video bitrate, in kbps. 0 clears the override.',
+      },
+    },
+  };
+  if (reading) {
+    schema.properties.summary = {
+      type: 'string',
+      description: 'One-line description of the controls that deploy will send.',
+    };
+  }
+  return schema;
+}
+
 function selectedDeliverables() {
+  const encode = readVideoEncode();
   const boxes = [...document.querySelectorAll('#platformList input[type=checkbox]:checked')];
   return boxes.map((cb) => {
     const platform = platformEntries().find((p) => p.id === cb.dataset.platform);
@@ -508,11 +823,13 @@ function selectedDeliverables() {
       signature: cb.dataset.signature,
       width: +fmt.width,
       height: +fmt.height,
-      bitrateKbps: +fmt.video_bitrate_kbps,
+      bitrateKbps: encode.bitrateKbps > 0 ? encode.bitrateKbps : +fmt.video_bitrate_kbps,
       audioBitrateKbps: +fmt.audio_bitrate_kbps,
       maxFps: +fmt.max_fps || 30,
-      gopSeconds: +fmt.gop_seconds || 2,
-      encoder: 'libopenh264',
+      gopSeconds: encode.gopSeconds,
+      encoder: encode.encoder,
+      videoOpts: encode.videoOpts,
+      encode,
     };
   });
 }
@@ -530,6 +847,7 @@ function dedupeFormats(deliverables) {
         maxFps: d.maxFps,
         gopSeconds: d.gopSeconds,
         encoder: d.encoder,
+        videoOpts: d.videoOpts || '',
         aliases: [],
       });
     }
@@ -769,6 +1087,7 @@ let previewSeeking = false;
 
 renderPlatforms();
 el('framingSelect').value = CONFIG.default_framing || 'cover';
+bindEncodeControls();
 
 function formatBytes(n) {
   return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${(n / 1024).toFixed(0)} KB`;
@@ -2290,6 +2609,7 @@ async function dispatchJob(sourcePlans, uniqueFormats, maxDistribution, inputBas
     maxFps: f.maxFps,
     gopSeconds: f.gopSeconds,
     encoder: f.encoder,
+    videoOpts: f.videoOpts || '',
     frameMode: framingModeCode(),
     sourceId: f.sourceId,
   }));
@@ -2564,12 +2884,13 @@ async function dispatchJob(sourcePlans, uniqueFormats, maxDistribution, inputBas
         });
         const code = Module.ccall(
           'transcode_social_segment', 'number',
-          ['string', 'string', 'number', 'number', 'number', 'number', 'number', 'number', 'string'],
+          ['string', 'string', 'number', 'number', 'number', 'number', 'number', 'number', 'string', 'string'],
           [
             socialInPath, outPath, fmt.width, fmt.height, fmt.bitrateKbps,
             fmt.audioBitrateKbps || 160, gop,
             fmt.frameMode === undefined ? 1 : fmt.frameMode,
             fmt.encoder || 'libopenh264',
+            fmt.videoOpts || '',
           ],
         );
         const computeSeconds = (Date.now() - computeT0) / 1000;
@@ -2920,6 +3241,13 @@ function framingLabel() {
   return 'Fill (center crop)';
 }
 
+function videoCodecLabel(encoder) {
+  if (encoder === 'libx264') return 'H.264 (libx264)';
+  if (encoder === 'libx265') return 'HEVC (libx265)';
+  if (encoder === 'libsvtav1') return 'AV1 (libsvtav1)';
+  return 'H.264 (libopenh264)';
+}
+
 function showOutputPreview(out) {
   const panel = el('outputPreviewPanel');
   const video = el('outputPreview');
@@ -2935,14 +3263,20 @@ function showOutputPreview(out) {
     ['Size', formatBytes(out.bytes)],
     ['Exact size', `${Number(out.bytes || 0).toLocaleString()} bytes`],
     ['Platform', `${a.platformName || '—'} · ${a.placementLabel || '—'}`],
-    ['Video', `H.264 (${a.encoder || 'libopenh264'}) ${a.width}×${a.height}`],
-    ['Video bitrate', `${a.bitrateKbps} kbps`],
+    ['Video', `${videoCodecLabel(a.encoder)} ${a.width}×${a.height}`],
+    ['Video bitrate', a.encode?.rateControl === 'crf' ? `CRF ${a.encode.crf}` : `${a.bitrateKbps} kbps`],
     ['Audio', `AAC-LC ${a.audioBitrateKbps} kbps`],
-    ['Frame rate', `${a.maxFps || 30} fps (target)`],
+    ['Frame rate', a.encode?.frameRate === '30' ? '30 fps' : 'Source'],
     ['GOP', `${a.gopSeconds || 2}s (~${(a.gopSeconds || 2) * (a.maxFps || 30)} frames)`],
+    ['Preset', a.encoder === 'libsvtav1' ? `SVT ${a.encode?.svtPreset ?? 10}` : (a.encode?.preset || 'veryfast')],
+    ['Scaler', a.encode?.scaler || 'bilinear'],
+    ['Profile', a.encode?.profile || 'auto'],
+    ['Complexity', a.encode?.complexity || 'low'],
+    ['B-frames', String(a.encode?.maxBFrames ?? 0)],
+    ['Loop filter skip', a.encode?.skipLoop || 'none'],
     ['Framing', framingLabel()],
     ['Format signature', a.signature || '—'],
-    ['Container', 'MP4 (H.264/AAC, +faststart)'],
+    ['Container', 'MP4 (+faststart)'],
   ];
   const dl = document.createElement('dl');
   dl.className = 'preview-meta';
@@ -3332,19 +3666,19 @@ async function dispatchGithubRunnerJob({
  * Returns a JSON result for agents. Validation failures are `{ error }` so the
  * message reaches the model. Cancellation rethrows.
  */
-async function transcodeOnDcp({ signal, framing, maxDistribution } = {}) {
+async function transcodeOnDcp({ signal, framing, maxDistribution, encode } = {}) {
   if (runInProgress) return { error: 'A transcode is already running.' };
   if (!hasValidApiKey()) {
     const message = 'Enter a valid DCP identity API key on the page before deploying.';
     showRunError(new Error(message));
     return { error: message };
   }
+  const optionError = applyRunOptions({ framing, maxDistribution, encode });
+  if (optionError) return optionError;
   const deliverables = selectedDeliverables();
   if (!inputBytes || !deliverables.length) {
     return { error: 'Load a primary video and select at least one placement before deploying.' };
   }
-  const optionError = applyRunOptions({ framing, maxDistribution });
-  if (optionError) return optionError;
   signal?.throwIfAborted();
 
   runInProgress = true;
@@ -3366,6 +3700,7 @@ async function transcodeOnDcp({ signal, framing, maxDistribution } = {}) {
     el('statAliases').textContent = String(deliverables.length);
     el('preprocessingStatus').classList.remove('hidden');
     el('preprocessingStatus').textContent = 'Slicing source video(s) at keyframes…';
+    log(`Encode: ${readVideoEncode().summary}`);
     const targetFrames = CONFIG.dispatch?.target_chunk_frames || 90;
     const usedSourceIds = new Set(uniqueFormats.map((format) => format.sourceId));
     const sourcePlans = [];
@@ -3592,6 +3927,7 @@ function workflowState() {
     uniqueEncodeCount: unique.length,
     framing: el('framingSelect')?.value || 'cover',
     maxDistribution: !!el('maxDistributionToggle')?.checked,
+    encode: encodeState(),
     identityReady: hasValidApiKey(),
     running: runInProgress,
     deployReady: !!inputBytes && selected.length > 0 && hasValidApiKey() && !runInProgress,
@@ -3738,13 +4074,17 @@ function applyCutSegments({ full = false, segments } = {}) {
   return cut;
 }
 
-function applyRunOptions({ framing, maxDistribution } = {}) {
+function applyRunOptions({ framing, maxDistribution, encode } = {}) {
   if (framing != null) {
     if (framing !== 'cover' && framing !== 'contain') {
       return agentError('framing must be cover or contain.');
     }
     const select = el('framingSelect');
     if (select) select.value = framing;
+  }
+  if (encode != null) {
+    const encodeError = applyEncodeOptions(encode);
+    if (encodeError) return encodeError;
   }
   if (typeof maxDistribution === 'boolean') {
     const toggle = el('maxDistributionToggle');
@@ -3820,7 +4160,7 @@ function agentTools() {
   return [
     {
       name: 'get_transcode_workflow',
-      description: 'Read the social transcode workflow: loaded video, director’s-cut segments, platform placements, and whether a DCP deploy can start. Call before changing the page and after each step.',
+      description: 'Read the social transcode workflow: loaded video, director’s-cut segments, platform placements, video encode controls, and whether a DCP deploy can start. Call before changing the page and after each step.',
       inputSchema: { type: 'object', properties: {} },
       outputSchema: {
         type: 'object',
@@ -3830,11 +4170,21 @@ function agentTools() {
           segments: { type: 'array' },
           placements: { type: 'array' },
           selectedDeliverableIds: { type: 'array' },
+          framing: {
+            type: 'string',
+            enum: ['cover', 'contain'],
+            description: 'How the picture is fit into each placement. cover center-crops. contain letterboxes.',
+          },
+          maxDistribution: {
+            type: 'boolean',
+            description: 'When true, each kept piece and format is its own DCP slice.',
+          },
+          encode: videoEncodeSchema('state'),
           identityReady: { type: 'boolean' },
           deployReady: { type: 'boolean' },
           running: { type: 'boolean' },
         },
-        required: ['segments', 'placements', 'selectedDeliverableIds', 'deployReady'],
+        required: ['segments', 'placements', 'selectedDeliverableIds', 'encode', 'deployReady'],
       },
       annotations: { readOnlyHint: true },
       execute() {
@@ -3964,6 +4314,29 @@ function agentTools() {
       },
     },
     {
+      name: 'set_video_encode',
+      description: 'Set the video encode controls on the page. Omitted fields stay unchanged. Does not start a transcode or spend credits. Read the workflow afterward to confirm the values that deploy will use.',
+      inputSchema: videoEncodeSchema(),
+      outputSchema: {
+        anyOf: [
+          {
+            type: 'object',
+            properties: { encode: videoEncodeSchema('state') },
+            required: ['encode'],
+          },
+          agentErrorSchema,
+        ],
+      },
+      annotations: { readOnlyHint: false },
+      execute(input = {}) {
+        const encodeError = applyEncodeOptions(input);
+        if (encodeError) return encodeError;
+        const encode = encodeState();
+        log(`Encode: ${encode.summary}`);
+        return { encode };
+      },
+    },
+    {
       name: 'deploy_to_dcp',
       description: 'Slice the director’s cut and deploy the transcode workload to the Distributed Compute Protocol. Use only after a video is loaded, segments are set, and platforms are selected. Spends credits from the identity already entered on the page.',
       inputSchema: {
@@ -3978,6 +4351,7 @@ function agentTools() {
             type: 'boolean',
             description: 'When true, each kept piece and format is its own DCP slice.',
           },
+          encode: videoEncodeSchema(),
         },
       },
       outputSchema: {
@@ -4004,6 +4378,7 @@ function agentTools() {
           signal,
           framing: input.framing,
           maxDistribution: input.maxDistribution,
+          encode: input.encode,
         });
       },
     },

@@ -49,7 +49,10 @@
     .placement { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0.35rem 0; font-size: 0.88rem; color: var(--muted); }
     .placement strong { color: var(--text); }
     label.inline { display: inline-flex; gap: 0.4rem; align-items: center; font-size: 0.9rem; color: var(--muted); }
-    input[type="text"], input[type="password"], select { background: #0d1117; border: 1px solid #2d3f52; color: var(--text); border-radius: 6px; padding: 0.45rem 0.65rem; font-family: monospace; font-size: 0.85rem; width: 100%; }
+    input[type="text"], input[type="password"], input[type="number"], select { background: #0d1117; border: 1px solid #2d3f52; color: var(--text); border-radius: 6px; padding: 0.45rem 0.65rem; font-family: monospace; font-size: 0.85rem; width: 100%; }
+    select:disabled, input:disabled { opacity: 0.45; }
+    .encode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0.65rem 0.85rem; margin-top: 0.35rem; }
+    .encode-grid .field { margin-bottom: 0; }
     /* Mask join secrets without type=password so Chrome doesn't treat them as login passwords. */
     input.join-secret { -webkit-text-security: disc; text-security: disc; }
     .field { margin-bottom: 0.65rem; }
@@ -463,6 +466,112 @@
         <option value="cover" selected>Fill (center crop)</option>
         <option value="contain">Fit (pad)</option>
       </select>
+    </div>
+    <h3 style="margin:1rem 0 0.35rem;font-size:0.95rem">Video encode</h3>
+    <p class="muted" style="margin-top:0">Defaults match the current social encode. Encoder, GOP, and bitrate apply on the fleet today. The other controls apply once the WASM package is rebuilt with this page.</p>
+    <div class="encode-grid">
+      <div class="field">
+        <label for="encEncoder">Encoder</label>
+        <select id="encEncoder">
+          <option value="libopenh264" selected>OpenH264</option>
+          <option value="libx264">x264</option>
+          <option value="libx265">x265</option>
+          <option value="libsvtav1">SVT-AV1</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="encPreset">Preset (x264 / x265)</label>
+        <select id="encPreset">
+          <option value="ultrafast">ultrafast</option>
+          <option value="superfast">superfast</option>
+          <option value="veryfast" selected>veryfast</option>
+          <option value="faster">faster</option>
+          <option value="fast">fast</option>
+          <option value="medium">medium</option>
+          <option value="slow">slow</option>
+          <option value="slower">slower</option>
+          <option value="veryslow">veryslow</option>
+          <option value="placebo">placebo</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="encSvtPreset">SVT-AV1 preset (0 slow – 13 fast)</label>
+        <input id="encSvtPreset" type="number" min="0" max="13" step="1" value="10" />
+      </div>
+      <div class="field">
+        <label for="encRateControl">Rate control</label>
+        <select id="encRateControl">
+          <option value="bitrate" selected>Bitrate (placement)</option>
+          <option value="crf">CRF / quality</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="encCrf">CRF</label>
+        <input id="encCrf" type="number" min="0" max="63" step="1" value="23" />
+      </div>
+      <div class="field">
+        <label for="encBitrate">Video bitrate override (kbps)</label>
+        <input id="encBitrate" type="number" min="0" max="50000" step="100" placeholder="per placement" />
+      </div>
+      <div class="field">
+        <label for="encGopSeconds">GOP (seconds)</label>
+        <input id="encGopSeconds" type="number" min="1" max="30" step="1" value="2" />
+      </div>
+      <div class="field">
+        <label for="encBFrames">Max B-frames</label>
+        <input id="encBFrames" type="number" min="0" max="16" step="1" value="0" />
+      </div>
+      <div class="field">
+        <label for="encComplexity">OpenH264 complexity</label>
+        <select id="encComplexity">
+          <option value="low" selected>low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="encProfile">Profile</label>
+        <select id="encProfile">
+          <option value="auto" selected>Auto (unset)</option>
+          <option value="baseline">Baseline</option>
+          <option value="main">Main</option>
+          <option value="high">High</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="encScaler">Scaler</label>
+        <select id="encScaler">
+          <option value="fast_bilinear">fast bilinear</option>
+          <option value="bilinear" selected>bilinear</option>
+          <option value="bicubic">bicubic</option>
+          <option value="area">area</option>
+          <option value="point">point</option>
+          <option value="lanczos">lanczos</option>
+          <option value="spline">spline</option>
+          <option value="gauss">gauss</option>
+          <option value="sinc">sinc</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="encSkipLoop">Decoder loop filter</label>
+        <select id="encSkipLoop">
+          <option value="none" selected>Keep (none skipped)</option>
+          <option value="nonref">Skip non-reference</option>
+          <option value="bidir">Skip bidirectional</option>
+          <option value="nonkey">Skip non-keyframes</option>
+          <option value="all">Skip all</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="encFrameRate">Frame rate</label>
+        <select id="encFrameRate">
+          <option value="source" selected>Source</option>
+          <option value="30">30 fps</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="inline" for="encSkipFrames"><input type="checkbox" id="encSkipFrames" checked /> Allow OpenH264 skip frames</label>
+      </div>
     </div>
     <div id="selectionSummary" class="muted"></div>
     <div id="preflightCost" class="stat-row" style="margin-top:0.85rem">
