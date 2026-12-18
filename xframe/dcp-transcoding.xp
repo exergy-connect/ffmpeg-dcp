@@ -173,11 +173,30 @@ audience_emulation:
     messages: [demo_message]
     notes: _string
 
+# Page-level video encode controls. Values are the live social-encode defaults.
+video_encode_settings:
+  _attributes:
+    encoder: _string
+    preset: _string
+    svt_preset: _integer
+    rate_control: _string
+    crf: _integer
+    complexity: _string
+    profile: _string
+    allow_skip_frames: _boolean
+    gop_seconds: _integer
+    max_b_frames: _integer
+    scaler: _string
+    skip_loop_filter: _string
+    frame_rate: _string
+    bitrate_kbps: _integer
+
 dcp_transcoding_app:
   _attributes:
     title: _string
     tagline: _string
     default_framing: _string
+    encode: { _concept: video_encode_settings }
     runtime_script: _string
     bank_script: _string
     worker_script: _string
@@ -209,6 +228,22 @@ app:
   title: DCP Social Media Transcoder
   tagline: Record in the browser. Select platforms. Transcode on DCP. Influence the world.
   default_framing: cover
+  encode:
+    _concept: video_encode_settings
+    encoder: libopenh264
+    preset: veryfast
+    svt_preset: 10
+    rate_control: bitrate
+    crf: 23
+    complexity: low
+    profile: auto
+    allow_skip_frames: true
+    gop_seconds: 2
+    max_b_frames: 0
+    scaler: bilinear
+    skip_loop_filter: none
+    frame_rate: source
+    bitrate_kbps: 0
   runtime_script: dcp-transcoding.js
   bank_script: dcp-bank-account.js
   worker_script: ffmpeg-worker.js

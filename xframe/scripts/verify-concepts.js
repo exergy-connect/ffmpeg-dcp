@@ -32,6 +32,30 @@ assert(
 assert(html.includes('1200 characters'), 'HTML must surface the LinkedIn post character limit');
 assert(cfg.timing.social_default.output_fps === 30, '30 fps');
 assert(cfg.dispatch.dedupe_identical_formats === true, 'dedupe enabled');
+assert(cfg.encode?.encoder === 'libopenh264', 'encode.encoder default');
+assert(cfg.encode?.preset === 'veryfast', 'encode.preset default');
+assert(cfg.encode?.svt_preset === 10, 'encode.svt_preset default');
+assert(cfg.encode?.rate_control === 'bitrate', 'encode.rate_control default');
+assert(cfg.encode?.crf === 23, 'encode.crf default');
+assert(cfg.encode?.complexity === 'low', 'encode.complexity default');
+assert(cfg.encode?.profile === 'auto', 'encode.profile default');
+assert(cfg.encode?.allow_skip_frames === true, 'encode.allow_skip_frames default');
+assert(cfg.encode?.gop_seconds === 2, 'encode.gop_seconds default');
+assert(cfg.encode?.max_b_frames === 0, 'encode.max_b_frames default');
+assert(cfg.encode?.scaler === 'bilinear', 'encode.scaler default');
+assert(cfg.encode?.skip_loop_filter === 'none', 'encode.skip_loop_filter default');
+assert(cfg.encode?.frame_rate === 'source', 'encode.frame_rate default');
+assert(cfg.encode?.bitrate_kbps === 0, 'encode.bitrate_kbps default means placement bitrate');
+assert(html.includes('id="encEncoder"'), 'HTML must include encoder control');
+assert(
+  fs.readFileSync(path.join(root, 'dcp-transcoding.js'), 'utf8').includes("name: 'set_video_encode'"),
+  'WebMCP must expose set_video_encode',
+);
+assert(html.includes('value="libopenh264" selected'), 'OpenH264 stays the selected encoder');
+assert(html.includes('value="veryfast" selected'), 'veryfast stays the selected preset');
+assert(html.includes('id="encScaler"'), 'HTML must include scaler control');
+assert(html.includes('value="bilinear" selected'), 'bilinear stays the selected scaler');
+assert(html.includes('value="source" selected'), 'source frame rate stays selected');
 assert(cfg.dcp_package === 'ffmpeg-dcp-social-v2/ffmpeg-wasm.js', 'distinct package name with extract build');
 assert(cfg.bank?.operation === 'viewAccount', 'bank.operation must be viewAccount');
 assert(cfg.bank?.balance_field === 'payload.balance', 'bank.balance_field must be payload.balance');
