@@ -57,7 +57,7 @@ python3 -m http.server 8765
 Mobile-first Start/Stop page at [`worker.html`](output/worker.html). Optional
 comment and a Comment language selector (from browser speech voices) are
 persisted locally. URL options: `paymentAddress`, `jobIds`, `computeGroups`,
-`leavePublicGroup`, `maxSandboxes`, `identity` (default `(anonymous)`),
+`leavePublicGroup` (stay in or leave the Global group), `maxSandboxes`, `identity` (default `(anonymous)`),
 `comment` (alias `workerComment`), `language` (BCP 47 tag for transcoder TTS).
 Platform results carry `{ text: "<identity>: <comment>", language }`. The transcoder
 plays generated `demoMessages` WAVs (audience catalog) in the selected language

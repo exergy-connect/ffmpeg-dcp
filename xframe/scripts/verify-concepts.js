@@ -134,6 +134,16 @@ assert(
   fs.readFileSync(path.join(root, 'src/dcp-transcode.c'), 'utf8').includes('extract_time_range'),
   'WASM source must define extract_time_range',
 );
+assert(
+  transcoderRuntime.includes("GLOBAL_COMPUTE_GROUP_KEY = 'global'") &&
+    transcoderRuntime.includes("attachKey: g.joinKey") &&
+    !transcoderRuntime.includes("joinKey: 'public'"),
+  'jobs must attach to the renamed Global compute group',
+);
+assert(
+  fs.readFileSync(path.join(root, 'worker.js'), 'utf8').includes("GLOBAL_COMPUTE_GROUP_KEY = 'global'"),
+  'worker page must name the renamed Global compute group',
+);
 
 // Dedupe simulation
 const selected = [

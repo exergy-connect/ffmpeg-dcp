@@ -252,6 +252,8 @@ function assetUrl(rel) {
 // ---- Account persistence ----
 const API_KEY_STORAGE_KEY = 'xframe-social:apiKey';
 const COMPUTE_GROUPS_STORAGE_KEY = 'xframe-social:computeGroups';
+// DCP renamed the open-access group from "public" to "global" (dcp-client 5.9.0).
+const GLOBAL_COMPUTE_GROUP_KEY = 'global';
 const DIRECTORS_CUT_STORAGE_PREFIX = 'xframe-social:directorsCut:';
 const API_KEY_PATTERN = /^0x[0-9a-fA-F]{64}$/;
 
@@ -303,19 +305,38 @@ async function ensureIdentity() {
 const computeGroupRowsEl = el('computeGroupRows');
 let computeGroupRowEls = [];
 
+function normalizeComputeGroupKey(key) {
+  const trimmed = String(key || '').trim();
+  return trimmed === 'public' ? GLOBAL_COMPUTE_GROUP_KEY : trimmed;
+}
+
+function isGlobalComputeGroupKey(key) {
+  const normalized = normalizeComputeGroupKey(key);
+  return !normalized || normalized === GLOBAL_COMPUTE_GROUP_KEY;
+}
+
 function loadStoredComputeGroups() {
   try {
     const stored = JSON.parse(localStorage.getItem(COMPUTE_GROUPS_STORAGE_KEY) || 'null');
-    if (Array.isArray(stored) && stored.length) return stored;
+    if (Array.isArray(stored) && stored.length) {
+      return stored.map((group) => ({
+        joinKey: normalizeComputeGroupKey(group?.joinKey || group?.attachKey || ''),
+        joinSecret: String(group?.joinSecret || group?.attachSecret || ''),
+      }));
+    }
   } catch { /* default */ }
   return [{ joinKey: '', joinSecret: '' }];
 }
 
 function persistComputeGroups() {
-  const groups = computeGroupRowEls.map((row) => ({
-    joinKey: row.keyInput.value.trim(),
-    joinSecret: row.secretInput.value.trim(),
-  }));
+  const groups = computeGroupRowEls.map((row) => {
+    const joinKey = normalizeComputeGroupKey(row.keyInput.value);
+    if (row.keyInput.value !== joinKey) row.keyInput.value = joinKey;
+    return {
+      joinKey,
+      joinSecret: row.secretInput.value.trim(),
+    };
+  });
   localStorage.setItem(COMPUTE_GROUPS_STORAGE_KEY, JSON.stringify(groups));
   updateQrCode();
 }
@@ -326,10 +347,10 @@ function makeComputeGroupRow(joinKey, joinSecret) {
   const keyInput = document.createElement('input');
   keyInput.type = 'text';
   keyInput.name = 'dcp-join-key';
-  keyInput.placeholder = 'joinKey (blank = public)';
+  keyInput.placeholder = 'joinKey (blank = global)';
   keyInput.autocomplete = 'off';
   keyInput.spellcheck = false;
-  keyInput.value = joinKey || '';
+  keyInput.value = normalizeComputeGroupKey(joinKey);
   const secretInput = document.createElement('input');
   // type=text + CSS disc mask: avoids Chrome password-form heuristics on join secrets.
   secretInput.type = 'text';
@@ -370,12 +391,32 @@ el('addComputeGroupBtn').addEventListener('click', () => {
   computeGroupRowsEl.appendChild(row.el);
 });
 
-function getComputeGroups() {
-  const groups = computeGroupRowEls
-    .map((row) => ({ joinKey: row.keyInput.value.trim(), joinSecret: row.secretInput.value.trim() }))
-    .filter((g) => g.joinKey);
-  if (!groups.length) return [{ joinKey: 'public' }];
+function readComputeGroupRows() {
+  return computeGroupRowEls.map((row) => ({
+    joinKey: normalizeComputeGroupKey(row.keyInput.value),
+    joinSecret: row.secretInput.value.trim(),
+  }));
+}
+
+/** Worker join credentials. Blank rows mean the Global group. */
+function getWorkerComputeGroups() {
+  const groups = readComputeGroupRows().filter((g) => g.joinKey);
+  if (!groups.length) return [{ joinKey: GLOBAL_COMPUTE_GROUP_KEY }];
   return groups.map((g) => (g.joinSecret ? g : { joinKey: g.joinKey }));
+}
+
+/** Job attach credentials required by dcp-client 5.9.0+. */
+function getComputeGroups() {
+  return getWorkerComputeGroups().map((g) => (
+    g.joinSecret
+      ? { attachKey: g.joinKey, attachSecret: g.joinSecret }
+      : { attachKey: g.joinKey }
+  ));
+}
+
+function computeGroupLabel(group) {
+  if (!group || typeof group !== 'object') return String(group || '');
+  return group.attachKey || group.joinKey || '';
 }
 
 // qrcodejs CorrectLevel.H overflows for ~192–217 char payloads (known lib bug).
@@ -390,9 +431,9 @@ const PUBLIC_WORKER_URL = (CONFIG.worker_invite && CONFIG.worker_invite.url)
 let nextDemoCommentIndex = 1;
 
 function updateQrCode() {
-  const groups = getComputeGroups();
+  const groups = getWorkerComputeGroups();
   let href = PUBLIC_WORKER_URL;
-  if (!(groups.length === 1 && groups[0].joinKey === 'public')) {
+  if (!(groups.length === 1 && isGlobalComputeGroupKey(groups[0].joinKey))) {
     const invite = new URL(PUBLIC_WORKER_URL);
     invite.searchParams.set('computeGroups', JSON.stringify(groups));
     href = invite.href;
@@ -3146,7 +3187,7 @@ async function dispatchJob(sourcePlans, uniqueFormats, maxDistribution, inputBas
     queueReadyMasters();
   });
 
-  const groupsLabel = (job.computeGroups || []).map((g) => g.joinKey || g).join(', ') || '(default)';
+  const groupsLabel = (job.computeGroups || []).map(computeGroupLabel).filter(Boolean).join(', ') || '(default)';
   const sourceSummary = sourcePlans
     .map((source) => {
       const formatCount = uniqueFormats.filter((format) => format.sourceId === source.id).length;
@@ -3632,7 +3673,7 @@ async function dispatchGithubRunnerJob({
     log(`GitHub runner slice finished: ${safeJson(ev?.result ?? ev)}`);
   });
 
-  const groupsLabel = (job.computeGroups || []).map((g) => g.joinKey || g).join(', ') || '(default)';
+  const groupsLabel = (job.computeGroups || []).map(computeGroupLabel).filter(Boolean).join(', ') || '(default)';
   log(`Dispatching GitHub runner slice for ${videoPath} → groups: ${groupsLabel}`);
   updateCostEstimate(1);
 

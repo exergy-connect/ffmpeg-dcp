@@ -94,7 +94,7 @@ app:
         joinSecret: dcp
       - joinKey: exergy
         joinSecret: xp      
-    notes: Defaults mirror the public dcp.live demo posture.
+    notes: Defaults mirror the dcp.live demo posture and leave the Global group.
 
   identity:
     _concept: worker_identity_policy
@@ -146,7 +146,7 @@ app:
     leavePublicGroup:
       _concept: url_option
       name: leavePublicGroup
-      description: true leaves the public group; false stays in public
+      description: true leaves the Global group; false stays in global
       default: "true"
     maxSandboxes:
       _concept: url_option

@@ -1,16 +1,16 @@
 {
   "_meta": {
-    "createdAt": "2026-08-31T14:18:52.048Z",
-    "modifiedAt": "2026-08-31T14:18:52.048Z",
+    "createdAt": "2026-12-19T01:41:02.273Z",
+    "modifiedAt": "2026-12-19T01:41:02.273Z",
     "version": "0.1.0",
-    "base": "file:///workspaces/ffmpeg-dcp/xframe/"
+    "base": "file:///home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/"
   },
   "_sources": [
     {
-      "path": "file:///workspaces/ffmpeg-dcp/xframe/worker.xp",
-      "hash": "sha256:8d3edc3710580b4b242e69fe54e2630026288a0bdfff383f6c3c17a4ec7194d5",
+      "path": "file:///home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/worker.xp",
+      "hash": "sha256:915cc41ceaadfbe911b7706c1f2a5c8579701dde045046db2a5417e6c8c0de8c",
       "createdAt": "2026-08-27T13:25:30.585Z",
-      "modifiedAt": "2026-08-28T16:34:08.446Z"
+      "modifiedAt": "2026-12-19T01:40:37.078Z"
     }
   ],
   "_concepts": {
@@ -121,7 +121,7 @@
             "joinSecret": "xp"
           }
         ],
-        "notes": "Defaults mirror the public dcp.live demo posture."
+        "notes": "Defaults mirror the dcp.live demo posture and leave the Global group."
       },
       "identity": {
         "_concept": "worker_identity_policy",
@@ -157,7 +157,7 @@
               "_provenance": {
                 "source": 0,
                 "line": 135,
-                "path": "file:///workspaces/ffmpeg-dcp/xframe/worker.xp"
+                "path": "file:///home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/worker.xp"
               }
             }
           }
@@ -177,7 +177,7 @@
         "leavePublicGroup": {
           "_concept": "url_option",
           "name": "leavePublicGroup",
-          "description": "true leaves the public group; false stays in public",
+          "description": "true leaves the Global group; false stays in global",
           "default": "true"
         },
         "maxSandboxes": {
@@ -212,15 +212,18 @@
         "scheme": "file",
         "host": "",
         "path": [
-          "workspaces",
+          "home",
+          "jbemmel",
+          "Projects",
+          "3rd-party",
           "ffmpeg-dcp",
           "xframe",
           "worker.xp"
         ],
         "query": "",
         "fragment": "",
-        "href": "file:///workspaces/ffmpeg-dcp/xframe/worker.xp",
-        "_dirname": "/workspaces/ffmpeg-dcp/xframe/",
+        "href": "file:///home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/worker.xp",
+        "_dirname": "/home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/",
         "_basename": "worker.xp",
         "_media_type": ""
       },
@@ -243,7 +246,7 @@
               "_provenance": {
                 "source": 0,
                 "line": 188,
-                "path": "file:///workspaces/ffmpeg-dcp/xframe/worker.xp"
+                "path": "file:///home/jbemmel/Projects/3rd-party/ffmpeg-dcp/xframe/worker.xp"
               }
             }
           }

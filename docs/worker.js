@@ -642,6 +642,13 @@ function parseJobIds(raw) {
   return ids.length ? ids : false;
 }
 
+const GLOBAL_COMPUTE_GROUP_KEY = 'global';
+
+function normalizeComputeGroupKey(key) {
+  const trimmed = String(key || '').trim();
+  return trimmed === 'public' ? GLOBAL_COMPUTE_GROUP_KEY : trimmed;
+}
+
 function parseComputeGroups(raw, fallback) {
   if (raw == null || String(raw).trim() === '') {
     return Array.isArray(fallback) ? fallback.map((g) => ({ ...g })) : [];
@@ -652,8 +659,11 @@ function parseComputeGroups(raw, fallback) {
       const parsed = JSON.parse(value);
       if (Array.isArray(parsed)) {
         return parsed
-          .filter((g) => g && g.joinKey != null)
-          .map((g) => ({ joinKey: String(g.joinKey), joinSecret: String(g.joinSecret || '') }));
+          .filter((g) => g && (g.joinKey != null || g.attachKey != null))
+          .map((g) => ({
+            joinKey: normalizeComputeGroupKey(g.joinKey != null ? g.joinKey : g.attachKey),
+            joinSecret: String(g.joinSecret || g.attachSecret || ''),
+          }));
       }
     } catch (_) {
       /* fall through to pair form / default */
@@ -665,7 +675,7 @@ function parseComputeGroups(raw, fallback) {
     return Array.isArray(fallback) ? fallback.map((g) => ({ ...g })) : [];
   }
   return [{
-    joinKey: value.slice(0, comma).trim(),
+    joinKey: normalizeComputeGroupKey(value.slice(0, comma)),
     joinSecret: value.slice(comma + 1).trim(),
   }];
 }
@@ -713,11 +723,11 @@ function buildWorkerConfig() {
 
 function formatGroups(config) {
   if (config.leavePublicGroup === false && !(config.computeGroups || []).length) {
-    return 'public';
+    return GLOBAL_COMPUTE_GROUP_KEY;
   }
   const keys = (config.computeGroups || []).map((g) => g.joinKey).filter(Boolean);
-  if (!keys.length) return config.leavePublicGroup ? '(none)' : 'public';
-  return keys.join(', ') + (config.leavePublicGroup ? '' : ' · public');
+  if (!keys.length) return config.leavePublicGroup ? '(none)' : GLOBAL_COMPUTE_GROUP_KEY;
+  return keys.join(', ') + (config.leavePublicGroup ? '' : ` · ${GLOBAL_COMPUTE_GROUP_KEY}`);
 }
 
 function paintConfig(config) {
